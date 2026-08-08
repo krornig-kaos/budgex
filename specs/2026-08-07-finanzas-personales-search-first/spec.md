@@ -1,6 +1,6 @@
 # Especificación Técnica — App de Finanzas Personales Search-First
 
-**Versión:** 1.5 — Especificación de MVP
+**Versión:** 1.6 — Especificación de MVP
 **Stack:** Laravel + NativePHP for Mobile v4 (SuperNative) + SQLite
 **Destino:** desarrollo guiado por especificación (spec-driven development) asistido por IA
 **Estado:** lista para implementación, con decisiones pendientes marcadas explícitamente
@@ -17,6 +17,7 @@
 - **1.3** — introduce **cuenta principal** (`accounts.is_primary`, §4.4, §6.7, INV-9): la cuenta por defecto de captura, deliberadamente independiente de `base_currency`. Ambos ejes pueden diferir — cuenta principal en VES y moneda base en USD es el caso de uso que motivó esta versión, y ya era representable sin cambios en el modelo de datos; lo que faltaba era el concepto de cuenta por defecto. Se resuelve con el mismo patrón de índice único parcial que ya usa `idx_tx_date` (§4.11), sin tocar la aritmética ni la conversión.
 - **1.4** — cierra un hueco: hasta la 1.3, `payee` y `note` existían como columnas (§4.6) y como campos de `EstadoCaptura` (§7.1) **sin ninguna ruta de entrada** en todo el documento. `payee` gana tecla propia y modo de botonera (§7.4, §7.5, §7.7); `note` se captura solo al editar, desde P4 (§6.8). Se añade la regla de normalización de `payee` (§6.6) sin la cual el `GROUP BY` de las sugerencias se fragmenta por diferencias de mayúsculas.
 - **1.5** — corrige un error de la 1.4: al sacar `⇄` de la rejilla se le mandó a "la barra superior", que el documento nombraba pero **nunca definía** — P2 no tenía ninguna. Se define la barra superior de P2 (§7.3) y se fijan los puntos de entrada de la transferencia (§6.3). Al resolverlo aparece un segundo hueco preexistente: §9 no tenía pantalla para el formulario de transferencia pese a que §6.3 especifica sus reglas desde la 1.0. Se añade **P13**.
+- **1.6** — cierra el hueco más grave encontrado hasta ahora: `type` **no existía en `EstadoCaptura`**, así que la captura solo podía producir gastos pese a que §3.1 y la Fase 1 declaran "gastos e ingresos" en alcance desde la 1.0. Se añade `type` al estado y el signo tocable de la línea de entrada como su control (§6.9, §7.1, §7.3). De paso se corrigen dos daños colaterales: el `kind` "correspondiente" de §7.5 —introducido en la 1.4— apuntaba a un campo inexistente, y el `type = 'expense'` fijo de §6.6 impedía que las sugerencias aprendieran de los ingresos.
 
 Toda afirmación sobre la plataforma en este documento fue verificada contra el código de `vendor/nativephp/` y `nativephp/android/`. La evidencia, con ruta y línea, está en `reconciliacion-plataforma.md`.
 
@@ -552,12 +553,16 @@ Consulta de referencia:
 SELECT account_id, category_id, payee, COUNT(*) AS freq, MAX(occurred_at) AS last_seen
 FROM transactions
 WHERE deleted_at IS NULL
-  AND type = 'expense'
+  AND type = :type          -- el `type` vigente en EstadoCaptura, no 'expense' fijo
   AND occurred_at >= date('now', '-90 days')
 GROUP BY account_id, category_id, payee
 ORDER BY freq DESC, last_seen DESC
 LIMIT 4;
 ```
+
+`[DEBE]` El filtro de tipo seguir al `type` vigente (§6.9), no estar fijado a `'expense'`. Un usuario en modo ingreso necesita que le sugieran sus fuentes de ingreso, no sus gastos; ofrecerle "Farmatodo · Alimentación" al registrar su sueldo es ruido, y además propondría una categoría de `kind` incorrecto que INV-8 rechazaría.
+
+`[DEBE]` Recalcularse las sugerencias al alternar el tipo, porque el conjunto candidato cambia por completo. Es el único caso donde tocar el signo dispara una consulta; por eso es una acción deliberada del usuario y no algo que ocurra por tecla (§7.6).
 
 **Prioridad de producto:** esta función importa más que la botonera modal. Convierte el caso frecuente en dos toques sin escribir nada. La botonera es el camino para lo nuevo; la predicción es el camino para lo habitual, que es la mayoría.
 
@@ -593,6 +598,28 @@ La consulta agrupa por `payee`, que es texto libre. `Farmatodo`, `farmatodo` y `
 
 `[DEBE]` `EstadoCaptura.note` (§7.1) se conserva en el modelo de estado aunque P2 no lo escriba: la sesión de ejecución (§8.2) y flujos posteriores pueden fijarlo antes de crear la transacción. En la captura manual queda siempre nulo.
 
+### 6.9. Tipo del movimiento: gasto o ingreso
+
+`[DEBE]` `EstadoCaptura.type` (§7.1) existir y valer siempre `expense` o `income` durante la captura. `[NO DEBE]` valer `transfer` ni `adjustment`: esos dos tipos no se producen desde P2 —la transferencia vive en P13 (§6.3) y el ajuste se genera desde P6 (§6.4)— y admitirlos en el estado de captura solo abre la puerta a estados imposibles.
+
+`[DEBE]` El valor inicial al abrir P2 es `expense`. Los gastos superan a los ingresos por un orden de magnitud; el caso frecuente no debe costar un toque.
+
+**Control: el signo de la línea de entrada.**
+
+`[DEBE]` La línea de entrada (§7.3, bloque 3) mostrar el monto con su signo — `− 2.300,00` o `+ 2.300,00` — y ese signo `[DEBE]` ser tocable: cada toque alterna `expense` ↔ `income`.
+
+`[DEBE]` La tecla de guardar nombrar el tipo: `guardar gasto 2.300,00 Bs` / `guardar ingreso 2.300,00 Bs`. Es la confirmación redundante que evita el error caro — registrar un ingreso como gasto **no rompe ninguna invariante**, así que ningún test lo detecta; solo lo detecta el usuario, semanas después, cuando el saldo no cuadra.
+
+`[NO DEBE]` tratarse el signo como entrada independiente. No existe tecla de `−` ni de `+` en la botonera (§7.4): el signo se **deriva** de `type` según la tabla de §4.6, nunca al revés. Un monto tecleado es siempre un valor absoluto. Esto es lo que hace a INV-1 verdadera por construcción y no por validación.
+
+**Interacción con la categoría — INV-8.**
+
+`[DEBE]` Cambiar el tipo con una categoría ya seleccionada **descartar esa categoría** y volver a `Sin categoría` del nuevo `kind`. La *pill* de categoría desaparece de la franja, que es señal suficiente; no hace falta diálogo.
+
+**Justificación:** INV-8 exige que una `expense` solo referencie categorías `kind='expense'`. Conservar la categoría al cambiar de tipo produciría filas que violan la invariante, y bloquear el cambio obligaría al usuario a deshacer a mano algo que la app puede resolver sola. Descartar es la única de las tres opciones que ni corrompe ni estorba.
+
+`[DEBE]` El modo búsqueda de categorías (`#`, §7.5) filtrar por el `kind` que corresponde al `type` vigente en ese momento. `[NO DEBE]` ofrecerse una categoría de gasto mientras `type = 'income'`.
+
 ---
 
 ## 7. Omnibarra y botoneras
@@ -603,17 +630,22 @@ La omnibarra `[NO DEBE]` acumular texto. Mantiene un objeto de estado y un buffe
 
 ```
 EstadoCaptura {
-  amountMinor:        int?
+  type:               'expense' | 'income'   // por defecto: 'expense'
+  amountMinor:        int?                   // SIEMPRE valor absoluto
   inputCurrencyCode:  string?
   accountId:          int?
   categoryId:         int?
   payee:              string?
-  occurredAt:         datetime   // por defecto: ahora
+  occurredAt:         datetime               // por defecto: ahora
   note:               string?
 }
 ```
 
 `[DEBE]` `EstadoCaptura` vive **íntegramente en PHP**, como propiedades públicas del `NativeComponent` de P2. Cada token confirmado sale del buffer y se materializa como *pill* en el lienzo de feedback.
+
+`[DEBE]` `amountMinor` guardarse siempre como **valor absoluto**. El signo lo aporta `type` al persistir, según la tabla de §4.6. `[NO DEBE]` existir un `amountMinor` negativo en el estado de captura: eso permitiría la combinación imposible de un monto negativo con `type = 'income'`, que INV-1 prohíbe.
+
+`[DEBE]` `type` ser el único campo sin valor nulo posible. Todo lo demás empieza vacío o precargado; el tipo siempre vale algo (§6.9).
 
 ### 7.2. Principio rector: no existe "el teclado"
 
@@ -638,7 +670,7 @@ De arriba abajo `[DEBE]`:
 0. **Barra superior** (`<top-bar>`) — acciones que salen del flujo de captura
 1. Feed de movimientos recientes (área flexible, se comprime)
 2. Lista de sugerencias (visible solo en modo búsqueda o al proponer predicciones)
-3. Línea de entrada (monto o buffer de búsqueda, solo lectura)
+3. Línea de entrada (monto con signo tocable, o buffer de búsqueda; solo lectura salvo el signo)
 4. Franja de *pills* — altura fija, siempre visible
 5. Botonera activa
 
@@ -687,7 +719,7 @@ Rejilla de 4 columnas:
 
 `[NO DEBE]` ampliarse la rejilla a cinco filas o cinco columnas para conservar `⇄`. Una quinta columna estrecha las teclas y empeora el alcance del pulgar; una quinta fila rompe la igualdad de altura entre botoneras que exige §7.3.
 
-`[DEBE]` La tecla de guardar comunica su estado con texto: `falta cuenta`, `falta monto`, o `guardar 2.300,00 Bs`.
+`[DEBE]` La tecla de guardar comunica su estado con texto, nombrando el tipo (§6.9): `falta cuenta`, `falta monto`, `guardar gasto 2.300,00 Bs` o `guardar ingreso 2.300,00 Bs`.
 
 ### 7.5. Botonera de búsqueda (tras `@`, `#` o `⌂`)
 
@@ -700,7 +732,7 @@ Contenido mínimo: las 26 letras, espacio, retroceso y confirmar. Sin números, 
 | Tecla | Campo | Catálogo |
 |---|---|---|
 | `@` | `accountId` | cuentas no archivadas |
-| `#` | `categoryId` | categorías no archivadas del `kind` correspondiente |
+| `#` | `categoryId` | categorías no archivadas cuyo `kind` corresponde al `type` vigente (§6.9) |
 | `⌂` | `payee` | valores distintos de `payee` ya usados (ver abajo) |
 
 `[DEBE]` Cada pulsación filtra la lista de la sección 2 por *fuzzy search* sobre el catálogo ya cargado en memoria.
@@ -767,6 +799,7 @@ Este presupuesto se valida en la fase -1 antes de construir nada más.
 | `#` + selección | **Reemplaza** `categoryId` |
 | `⌂` + confirmación | **Reemplaza** `payee` (texto libre, opcional) |
 | `$` | Alterna `inputCurrencyCode` |
+| Toque en el signo de la línea de entrada | Alterna `type` gasto ↔ ingreso; descarta `categoryId` (§6.9) |
 | `⌫` con campo vacío | Elimina la última *pill* |
 | Toque en una *pill* | Elimina ese parámetro |
 
@@ -776,7 +809,7 @@ La transferencia no aparece en esta tabla porque no fija ningún campo de `Estad
 
 `[DEBE]` `Retroceso` hasta vaciar el buffer de búsqueda cancela el token y devuelve la botonera numérica. Sin esta salida el usuario queda atrapado en modo texto.
 
-`[DEBE]` Condición mínima para guardar: `amountMinor` distinto de cero y `accountId` presente. La categoría es opcional y por defecto es `Sin categoría`.
+`[DEBE]` Condición mínima para guardar: `amountMinor` distinto de cero y `accountId` presente. `type` nunca falta porque siempre tiene valor (§6.9). La categoría es opcional y por defecto es `Sin categoría` del `kind` que corresponde al tipo vigente.
 
 `[DECIDIR]` Captura de fechas pasadas sin lenguaje natural. Recomendación para el MVP: una *pill* de fecha siempre visible que abre un selector al tocarla, en lugar de un token de botonera.
 
@@ -932,6 +965,9 @@ Omnibarra, botoneras nativas, cambio de modo, *pills*, gastos e ingresos, conver
 - **CA-1.8** La tecla de comercio abre la QWERTY, permite teclear un `payee` que no existía antes y lo persiste; ese comercio aparece después en el autocompletado y en las sugerencias por frecuencia de §6.6.
 - **CA-1.9** Teclear `farmatodo` cuando ya existe `Farmatodo` persiste `Farmatodo`, y las doce visitas quedan en un solo grupo de sugerencias, no en dos (§6.6).
 - **CA-1.10** Confirmar el modo comercio con el buffer vacío deja `payee` nulo y no impide guardar.
+- **CA-1.11** Tocar el signo de la línea de entrada alterna gasto ↔ ingreso; el movimiento se persiste con el signo que exige INV-1 sin que el usuario teclee nunca un `−`.
+- **CA-1.12** Cambiar a ingreso con una categoría de gasto ya elegida descarta esa categoría, y el modo `#` pasa a ofrecer solo categorías de `kind='income'` (INV-8).
+- **CA-1.13** Las sugerencias de §6.6 en modo ingreso provienen de movimientos `income`, no de gastos.
 
 ### Fase 2 — Integridad contable y respaldo
 
@@ -1002,6 +1038,7 @@ Resolver antes de llegar a la fase indicada.
 | SuperNative | Arquitectura de NativePHP v4 que compila Blade a SwiftUI y Jetpack Compose, sin web view |
 | EDGE | Conjunto de 57 elementos Blade nativos de NativePHP. El prefijo `native:` es opcional y este proyecto usa la forma corta: `<column>`, `<pressable>`, `<text>` |
 | Botonera | Rejilla de botones nativos de la app; nunca el teclado del sistema |
+| Tipo (`type`) | Gasto o ingreso durante la captura. Determina el signo persistido (§4.6) y el `kind` de categoría admisible (INV-8). Se alterna tocando el signo (§6.9) |
 | Servicio | Clase de PHP puro en `app/Services/` con lógica de negocio, probable sin renderizar |
 | Frame / publicación | Un ciclo completo `render() → toArray() → publish`. Ocurre una vez por pulsación (§7.6) |
 

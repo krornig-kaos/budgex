@@ -91,6 +91,87 @@ JS build step. `package-lock.json` is an empty stub.
   implementing anything from it — that file records where the spec's assumptions
   do not survive contact with NativePHP.
 
+## Where domain code lives
+
+**None of this exists yet** — Phase 0 of the product spec creates it. It is
+prescriptive, not a description of the current tree. Put new code where this
+says, and if a piece of work has no home here, say so instead of inventing one.
+
+```
+app/
+  Enums/                     one backed enum per closed value set in spec §4
+  Invariants/                one class per INV-n — the only copy of its SQL
+  Models/                    one per table; scopes for reusable filters
+  NativeComponents/          one per screen Pn; no accounting logic
+  Services/                  all business logic (D-8), plain PHP
+  Support/Money.php          every bcmath operation in the app
+resources/views/native/      one blade per screen
+database/migrations/         one per table + a final one for index/view/seeds
+tests/Feature/Invariants/    one test per INV-n
+tests/Feature/               screen tests, service tests, anything hitting the DB
+tests/Unit/                  pure code only (Money) — no Laravel app here
+```
+
+**Naming.** Class names, methods, properties and variables are **English** and
+follow the column names the spec already fixed in §4 (`amount_minor`,
+`is_primary`). Spec files, UI strings and Pest test descriptions are **Spanish**.
+Where the spec names a thing in Spanish, translate it: `EstadoCaptura` (§7.1) is
+`CaptureState` in code. When prose and schema disagree, the §4 column wins.
+
+**Enums** — `app/Enums/`, backed string enums whose cases are the exact TEXT
+values stored: `TransactionType`, `AccountType`, `CategoryKind`,
+`TransactionSource`, `ProjectionListKind`, `ProjectionListStatus`,
+`ProjectionItemStatus`. Wire them through the model's `casts()`. Any branch on
+one of these is a `match` with **no `default` arm**, so an unhandled case raises
+`UnhandledMatchError` instead of falling through silently — INV-1 (sign per
+type), INV-8 (category kind per type) and the §8.3 state machine depend on it.
+
+**Money** — `app/Support/Money.php`. Static, pure, no container, no Eloquent.
+**Every** `bcmul` / `bcdiv` / `bcadd` in the app lives there: the §4.6 conversion
+formulas (§6.1 mandates bcmath for the whole chain — 64-bit ints overflow
+silently on a hyperinflated amount × a 1e6-scaled rate), `rate_micro` (×1e6),
+`quantity_milli` (×1000), rounding. Everything
+outside it passes plain `int` minor units. No float anywhere, not even as an
+intermediate step (D-1), and no GMP — it is not compiled on device. Being pure,
+it is the one thing tested from `tests/Unit/`.
+
+**Services** — `app/Services/`, one cohesive class per capacity D-8 enumerates,
+with named methods (`TransferService::create()`, not a `handle()`):
+`ConversionService` (incl. resolving the rate for a date), `TransferService`,
+`ReconciliationService`, `ProjectionExecutionService`, `BalanceService`,
+`SuggestionService`. Services may constructor-inject each other. Each must be
+callable from a test **without rendering anything** (CA-0.6). No accounting
+logic in a `NativeComponent` or a Blade file.
+
+**How a screen reaches a service** — `app(SomeService::class)->method()` at the
+call site. `NativeRouter::createComponent()` does `new $class`, so a screen gets
+**no constructor injection**, and event-handler arguments are filled from the
+native payload rather than the container. Never add a constructor to a
+`NativeComponent`. Tests substitute a service by binding it in the container.
+
+**Queries** — reusable filters are Eloquent scopes on the model
+(`Transaction::visible()`, `->forAccount()`). Aggregates are service methods:
+balances, the 90-day frequency suggestions, the payee `GROUP BY` catalog. A
+screen's `#[Computed(persist: true)]` composes a scope or calls a service; it
+never writes the accounting query itself.
+
+**Invariants** — one class per `INV-n` in `app/Invariants/`, exposing its id, its
+Spanish title and the single §5 SQL query that must return zero rows.
+`tests/Feature/Invariants/` asserts each one and P12 iterates the same registry,
+so the query exists **exactly once**. Never retype it in both places.
+
+**Migrations** — one per table in dependency order, plus the extra ones the
+circular FK forces (`transaction_lines` without `projection_item_id` →
+`projection_items` → the remaining FK), plus a final migration holding the
+partial index `idx_tx_date`, the `v_account_balances` view (both via
+`DB::statement()`) and the idempotent seeds.
+
+**Deliberate absences — do not create these.** No repository layer, no
+`app/Queries/`, no Action classes, no DTO package, no jobs or queues (D-7 forbids
+network entirely), no `app/Http/` work — `routes/web.php` only registers screens
+and `app/Http/Controllers/Controller.php` is dead starter code. If a task seems
+to need one of these, that is a spec change first, not an improvisation.
+
 ## UI conventions enforced by tests
 
 - **Every element an assertion targets needs a stable `ref`** (`ref="budget-row"`).
