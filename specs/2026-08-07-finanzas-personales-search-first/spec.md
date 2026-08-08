@@ -1,6 +1,6 @@
 # Especificación Técnica — App de Finanzas Personales Search-First
 
-**Versión:** 1.6 — Especificación de MVP
+**Versión:** 1.7 — Especificación de MVP
 **Stack:** Laravel + NativePHP for Mobile v4 (SuperNative) + SQLite
 **Destino:** desarrollo guiado por especificación (spec-driven development) asistido por IA
 **Estado:** lista para implementación, con decisiones pendientes marcadas explícitamente
@@ -18,6 +18,7 @@
 - **1.4** — cierra un hueco: hasta la 1.3, `payee` y `note` existían como columnas (§4.6) y como campos de `EstadoCaptura` (§7.1) **sin ninguna ruta de entrada** en todo el documento. `payee` gana tecla propia y modo de botonera (§7.4, §7.5, §7.7); `note` se captura solo al editar, desde P4 (§6.8). Se añade la regla de normalización de `payee` (§6.6) sin la cual el `GROUP BY` de las sugerencias se fragmenta por diferencias de mayúsculas.
 - **1.5** — corrige un error de la 1.4: al sacar `⇄` de la rejilla se le mandó a "la barra superior", que el documento nombraba pero **nunca definía** — P2 no tenía ninguna. Se define la barra superior de P2 (§7.3) y se fijan los puntos de entrada de la transferencia (§6.3). Al resolverlo aparece un segundo hueco preexistente: §9 no tenía pantalla para el formulario de transferencia pese a que §6.3 especifica sus reglas desde la 1.0. Se añade **P13**.
 - **1.6** — cierra el hueco más grave encontrado hasta ahora: `type` **no existía en `EstadoCaptura`**, así que la captura solo podía producir gastos pese a que §3.1 y la Fase 1 declaran "gastos e ingresos" en alcance desde la 1.0. Se añade `type` al estado y el signo tocable de la línea de entrada como su control (§6.9, §7.1, §7.3). De paso se corrigen dos daños colaterales: el `kind` "correspondiente" de §7.5 —introducido en la 1.4— apuntaba a un campo inexistente, y el `type = 'expense'` fijo de §6.6 impedía que las sugerencias aprendieran de los ingresos.
+- **1.7** — ataca la causa estructural de los tres choques anteriores: la rejilla tiene 16 posiciones fijas y el número de campos crece. Se introduce la **paleta de parámetros** (§7.5), un cuarto modo de la botonera existente que hace que un campo nuevo ya no cueste una ranura. Las *pills* pasan a ser **editables** (§7.3) y se fija el criterio que reparte campos entre pill y tecla: pill si siempre tiene valor, tecla si suele estar vacío. `@` sale de la rejilla; **DP-2 queda resuelta como consecuencia del criterio**, no como elección aparte.
 
 Toda afirmación sobre la plataforma en este documento fue verificada contra el código de `vendor/nativephp/` y `nativephp/android/`. La evidencia, con ruta y línea, está en `reconciliacion-plataforma.md`.
 
@@ -674,7 +675,34 @@ De arriba abajo `[DEBE]`:
 4. Franja de *pills* — altura fija, siempre visible
 5. Botonera activa
 
-`[DEBE]` La franja de *pills* queda inmediatamente sobre la botonera, al alcance del pulgar, para poder eliminar una selección con un toque.
+`[DEBE]` La franja de *pills* queda inmediatamente sobre la botonera, al alcance del pulgar.
+
+**Criterio de reparto entre pill y tecla — `[DEBE]` aplicarse a todo campo nuevo.**
+
+> Un campo va en **pill** si siempre tiene valor. Va en **tecla** si suele estar vacío.
+
+La razón es mecánica: una *pill* solo se puede tocar si existe, y solo existe si hay valor. Un campo que a menudo está vacío no tendría nada que tocar la primera vez.
+
+| Campo | ¿Siempre tiene valor? | Control |
+|---|---|---|
+| `type` | sí (§6.9) | signo de la línea de entrada |
+| `accountId` | sí, precargada (§6.7) | *pill* |
+| `occurredAt` | sí, "ahora" | *pill* |
+| `categoryId` | no | tecla `#` |
+| `payee` | no | tecla `⌂` |
+| `inputCurrencyCode` | es alternador de dos etapas, no selector (§6.1) | tecla `$` |
+
+`[DEBE]` Todo campo que se añada en el futuro pasar por este criterio antes de reclamar una tecla. La rejilla tiene 16 posiciones y no crece (§7.4); la paleta (§7.5) es la vía por defecto para lo que no cumpla el criterio de tecla.
+
+**Orden y comportamiento de las *pills*.**
+
+`[DEBE]` El orden es **fijo y no se reordena nunca**: cuenta · fecha · categoría · comercio · moneda. Las dos primeras están siempre presentes, así que las posiciones de cabecera son estables y admiten memoria muscular. Las opcionales aparecen y desaparecen, pero jamás cambian de orden relativo entre sí.
+
+`[DEBE]` Tocar el cuerpo de una *pill* **abre el control de ese parámetro** para editarlo: la cuenta abre el modo `@`, la categoría el modo `#`, el comercio el modo `⌂`, la fecha el selector, la moneda el selector completo.
+
+`[DEBE]` Las *pills* de campos borrables —categoría, comercio, moneda— llevan además una zona de descarte propia (`×`) que limpia ese parámetro. `[NO DEBE]` llevarla cuenta ni fecha: siempre tienen valor y no admiten quedar vacías.
+
+**Nota de implementación:** `<chip>` no admite icono final, solo inicial. La *pill* se construye como un `<row>` con dos `<pressable>` **hermanos** —cuerpo y `×`—, no como pressables anidados, cuyo comportamiento no está verificado en esta plataforma (§0.1).
 
 `[DEBE]` Ambas botoneras tienen **la misma altura total**, para que el cambio de modo no desplace nada por encima de ellas.
 
@@ -695,18 +723,28 @@ De arriba abajo `[DEBE]`:
 Rejilla de 4 columnas:
 
 ```
-1  2  3  @
-4  5  6  #
+1  2  3  #
+4  5  6  ⌂
 7  8  9  $
-,  0  ⌫  ⌂
+,  0  ⌫  ⌘
 [      guardar      ]
 ```
 
-- `@` — cambia a modo búsqueda de cuentas
 - `#` — cambia a modo búsqueda de categorías
 - `⌂` — cambia a modo comercio (`payee`), ver §7.5
 - `$` — alterna la moneda de entrada (ver 6.1)
+- `⌘` — abre la **paleta de parámetros** (§7.5)
 - `,` — separador decimal según `settings.decimal_separator`
+
+`[DEBE]` La rejilla es de 16 posiciones y **no crece**: 12 fijas (diez dígitos, separador decimal, retroceso), tres teclas de campo y la paleta. Ese reparto está lleno por construcción.
+
+`[NO DEBE]` añadirse una tecla para un campo nuevo. La rejilla dejó de ser el mecanismo de crecimiento en la 1.7 — un campo nuevo se alcanza por la paleta, o por *pill* si cumple el criterio de §7.3. Tres versiones seguidas (1.4, 1.6 y DP-2) chocaron contra este límite y se resolvieron cada una con una excepción distinta; la paleta existe para que no haya una cuarta.
+
+`[DEBE]` `@` no ocupar tecla. La cuenta siempre tiene valor —viene precargada (§6.7)— así que su *pill* existe siempre y es alcanzable de un toque. Es el caso de manual del criterio de §7.3.
+
+`[DEBE]` Las teclas de campo y la paleta dibujarse con icono, no con glifo de texto, salvo `#` y `$`, que sí son convenciones reconocibles. `⌂` y `⌘` en este documento son notación, no el símbolo a renderizar; el icono real se resuelve contra el catálogo local (§0.1).
+
+`[DEBE]` Los doce dígitos y controles numéricos conservar su posición actual. La memoria muscular de teclear cifras es lo más valioso de esta pantalla y ningún cambio posterior debe moverla.
 
 `[DEBE]` La tecla de comercio se dibuja con un icono (`<icon>`), no con un glifo de texto. `@` y `#` son convenciones reconocibles; para "comercio" no existe ninguna, y un símbolo arbitrario como `&` no comunica nada. Al ser botones nativos dibujados por la app, un icono no cuesta nada. El nombre exacto del icono se resuelve en implementación contra el catálogo local (§0.1); `⌂` en este documento es solo notación.
 
@@ -721,19 +759,34 @@ Rejilla de 4 columnas:
 
 `[DEBE]` La tecla de guardar comunica su estado con texto, nombrando el tipo (§6.9): `falta cuenta`, `falta monto`, `guardar gasto 2.300,00 Bs` o `guardar ingreso 2.300,00 Bs`.
 
-### 7.5. Botonera de búsqueda (tras `@`, `#` o `⌂`)
+### 7.5. Botonera de búsqueda y paleta de parámetros
 
 `[DEBE]` Es una segunda rejilla de botones nativos con distribución QWERTY compacta, construida por la aplicación. No es el teclado del sistema.
 
 Contenido mínimo: las 26 letras, espacio, retroceso y confirmar. Sin números, sin símbolos, sin mayúsculas: la búsqueda es difusa e insensible a mayúsculas y acentos.
 
-`[DEBE]` Es **la misma botonera** en los tres modos. Solo cambia a qué campo de `EstadoCaptura` apunta y qué catálogo filtra:
+`[DEBE]` Es **la misma botonera** en todos los modos. Solo cambia a qué apunta y qué catálogo filtra:
 
-| Tecla | Campo | Catálogo |
+| Origen | Campo | Catálogo |
 |---|---|---|
-| `@` | `accountId` | cuentas no archivadas |
-| `#` | `categoryId` | categorías no archivadas cuyo `kind` corresponde al `type` vigente (§6.9) |
-| `⌂` | `payee` | valores distintos de `payee` ya usados (ver abajo) |
+| tecla `#`, o *pill* de categoría | `categoryId` | categorías no archivadas cuyo `kind` corresponde al `type` vigente (§6.9) |
+| tecla `⌂`, o *pill* de comercio | `payee` | valores distintos de `payee` ya usados (ver abajo) |
+| *pill* de cuenta | `accountId` | cuentas no archivadas |
+| tecla `⌘` | — | **nombres de parámetro** (paleta, ver abajo) |
+
+**La paleta de parámetros (`⌘`).**
+
+`[DEBE]` Filtrar **nombres de parámetro**, no valores. Al confirmar uno, la botonera pasa al modo de ese parámetro y el usuario fija el valor allí. Es un flujo de dos etapas: elegir *qué* y luego *cuál*.
+
+`[DEBE]` Ofrecer todos los campos de `EstadoCaptura` que el usuario puede fijar, tengan *pill* visible o no: cuenta, categoría, comercio, fecha, moneda, tipo. Ese es su papel — alcanzar lo que no está en la franja sin que la franja tenga que crecer indefinidamente ni la rejilla ganar teclas.
+
+`[NO DEBE]` la paleta ofrecer acciones ni navegación en el MVP —"transferencia", "ir a cuentas", "ver reportes"—, solo parámetros de la captura en curso. Extenderla a comandos es exactamente la omnibarra de Fase 4 (§11), con su alcance y su fase.
+
+`[NO DEBE]` ofrecer `note`: solo se edita desde P4 (§6.8).
+
+**Cancelar con dos niveles de modo.**
+
+`[DEBE]` Retroceso con el buffer vacío devolver **directamente al modo numérico**, desde cualquier nivel. `[NO DEBE]` subirse un nivel cada vez. La pila tiene como mucho dos escalones y recorrerlos de uno en uno solo genera estados intermedios que el usuario no pidió; salir siempre al mismo sitio es predecible sin pensar.
 
 `[DEBE]` Cada pulsación filtra la lista de la sección 2 por *fuzzy search* sobre el catálogo ya cargado en memoria.
 
@@ -795,13 +848,14 @@ Este presupuesto se valida en la fase -1 antes de construir nada más.
 | Entrada | Efecto |
 |---|---|
 | Dígitos y separador decimal | Fija `amountMinor` |
-| `@` + selección | **Reemplaza** `accountId` |
 | `#` + selección | **Reemplaza** `categoryId` |
 | `⌂` + confirmación | **Reemplaza** `payee` (texto libre, opcional) |
 | `$` | Alterna `inputCurrencyCode` |
+| `⌘` + parámetro + valor | **Reemplaza** el parámetro elegido (§7.5) |
 | Toque en el signo de la línea de entrada | Alterna `type` gasto ↔ ingreso; descarta `categoryId` (§6.9) |
-| `⌫` con campo vacío | Elimina la última *pill* |
-| Toque en una *pill* | Elimina ese parámetro |
+| Toque en el cuerpo de una *pill* | Abre el control de ese parámetro para editarlo |
+| Toque en la `×` de una *pill* | Limpia ese parámetro (solo categoría, comercio y moneda) |
+| `⌫` con campo vacío | Elimina la última *pill* borrable |
 
 La transferencia no aparece en esta tabla porque no fija ningún campo de `EstadoCaptura`: se inicia desde P5, P6 o la barra superior de P2 y abre P13 (§6.3).
 
@@ -811,7 +865,7 @@ La transferencia no aparece en esta tabla porque no fija ningún campo de `Estad
 
 `[DEBE]` Condición mínima para guardar: `amountMinor` distinto de cero y `accountId` presente. `type` nunca falta porque siempre tiene valor (§6.9). La categoría es opcional y por defecto es `Sin categoría` del `kind` que corresponde al tipo vigente.
 
-`[DECIDIR]` Captura de fechas pasadas sin lenguaje natural. Recomendación para el MVP: una *pill* de fecha siempre visible que abre un selector al tocarla, en lugar de un token de botonera.
+**DP-2 resuelta.** La captura de fechas pasadas es una *pill* de fecha siempre visible que abre un selector al tocarla, sin token de botonera. No es una elección aparte: `occurredAt` siempre tiene valor —"ahora" por defecto— luego el criterio de §7.3 la manda a *pill* sin más discusión. También es alcanzable desde la paleta (§7.5).
 
 ---
 
@@ -927,7 +981,9 @@ Antes de escribir una sola migración. Una pantalla única para responder la ún
 
 **Por qué esto importa más que el resto del prototipo:** el coste en PHP por pulsación es proporcional al tamaño del árbol que `render()` reconstruye, y el feed es el subárbol grande. Un prototipo con la rejilla y tres *pills* estáticas mide un árbol diminuto, pasará con holgura y dará una respuesta que **no se parece a la pantalla real**. Ese falso verde es peor que no medir.
 
-Contenido: la rejilla numérica de 7.4 como botones nativos, la QWERTY de 7.5, una línea de entrada de solo lectura que acumula dígitos, una franja de *pills*, y el feed simulado con `->key()` por fila. Sin base de datos, sin modelos, sin servicios.
+Contenido: la rejilla numérica de 7.4 como botones nativos, la QWERTY de 7.5, una línea de entrada de solo lectura que acumula dígitos, una franja de *pills* **editables** (§7.3), y el feed simulado con `->key()` por fila. Sin base de datos, sin modelos, sin servicios.
+
+`[DEBE]` Incluirse al menos un recorrido por la paleta (§7.5), porque es el único flujo con dos niveles de modo y por tanto el que más árbol reconstruye por interacción.
 
 - **CA-(-1).1** Tecleando a ritmo rápido y sostenido —no pulsando despacio—, la cifra sigue al dedo sin retraso perceptible ni tirones en el dispositivo de gama más baja disponible.
 - **CA-(-1).2** El retraso medido entre toque y actualización se mantiene bajo 50 ms **con el feed presente**. Se mide con la instrumentación del framework: `Perf.Enable` / `Perf.Export` por el puente, y la línea `PERF [Clase] render=… toArray=… publish=… total=…` que el runtime emite al log. `[DEBE]` anotarse `render` y `toArray` por separado: son la parte que crece con la pantalla real.
@@ -968,6 +1024,11 @@ Omnibarra, botoneras nativas, cambio de modo, *pills*, gastos e ingresos, conver
 - **CA-1.11** Tocar el signo de la línea de entrada alterna gasto ↔ ingreso; el movimiento se persiste con el signo que exige INV-1 sin que el usuario teclee nunca un `−`.
 - **CA-1.12** Cambiar a ingreso con una categoría de gasto ya elegida descarta esa categoría, y el modo `#` pasa a ofrecer solo categorías de `kind='income'` (INV-8).
 - **CA-1.13** Las sugerencias de §6.6 en modo ingreso provienen de movimientos `income`, no de gastos.
+- **CA-1.14** Tocar el cuerpo de la *pill* de cuenta abre el selector de cuentas y permite cambiarla, sin que exista tecla `@` en la rejilla.
+- **CA-1.15** La paleta `⌘` alcanza los seis parámetros de §7.5, incluidos los que no tienen *pill* visible en ese momento.
+- **CA-1.16** Retroceso con buffer vacío devuelve al modo numérico tanto desde un modo de campo como desde el segundo nivel abierto por la paleta.
+- **CA-1.17** El orden de las *pills* no cambia al añadir o quitar parámetros opcionales; cuenta y fecha ocupan siempre las dos primeras posiciones.
+- **CA-1.18** Las *pills* de cuenta y fecha no ofrecen `×`; las de categoría, comercio y moneda sí, y limpian solo ese parámetro.
 
 ### Fase 2 — Integridad contable y respaldo
 
@@ -1009,7 +1070,7 @@ Resolver antes de llegar a la fase indicada.
 | # | Decisión | Fase | Recomendación |
 |---|---|---|---|
 | DP-1 | Tasa predeterminada cuando conviven BCV y paralelo | 0 | Ajuste global con sobrescritura por transacción |
-| DP-2 | Captura de fechas pasadas en la omnibarra | 1 | *Pill* de fecha con selector, sin token de botonera |
+| DP-2 | ~~Captura de fechas pasadas~~ | — | **Resuelta en la 1.7:** *pill* de fecha con selector. Se deduce del criterio de §7.3, no se elige aparte |
 | DP-3 | Ítems no planificados durante la ejecución | 3 | Línea sin `projection_item_id`; no crear ítem retroactivo |
 | DP-4 | ~~Framework~~ | — | **Resuelto:** NativePHP v4 con SuperNative (sección 10) |
 | DP-5 | Etiquetas múltiples por transacción | Post-MVP | Fuera de alcance; `#` reemplaza en el MVP |
@@ -1030,7 +1091,8 @@ Resolver antes de llegar a la fase indicada.
 | Moneda nativa | Moneda propia de una cuenta; inmutable con movimientos |
 | Tasa congelada | Tasa persistida en la transacción al crearla; no se recalcula |
 | Lienzo de feedback | Franja de *pills* sobre la botonera con el estado antes de guardar |
-| *Pill* | Token visual de un parámetro confirmado, eliminable con un toque |
+| *Pill* | Token visual de un parámetro. Tocar el cuerpo lo edita; la `×`, si la tiene, lo limpia (§7.3) |
+| Paleta | Modo de la botonera que filtra **nombres de parámetro** en vez de valores (`⌘`, §7.5). Vía de crecimiento cuando un campo no merece tecla ni *pill* fija |
 | Sesión de ejecución | Estado efímero que recorre ítems de una lista y produce una transacción |
 | Desviación | `ejecutado − estimado` de un ítem o lista |
 | Saldo derivado | Saldo calculado desde movimientos, nunca almacenado |
