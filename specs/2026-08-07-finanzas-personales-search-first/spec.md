@@ -1,8 +1,17 @@
 # Especificación Técnica — App de Finanzas Personales Search-First
 
-**Versión:** 1.0 — Especificación de MVP
+**Versión:** 1.1 — Especificación de MVP
 **Destino:** desarrollo guiado por especificación (spec-driven development) asistido por IA
-**Estado:** lista para implementación, con decisiones pendientes marcadas explícitamente
+**Estado:** aprobada, lista para Fase 0
+
+**Cambios de la 1.0 a la 1.1** — tras verificar la spec contra la plataforma real
+(detalle y evidencia en `reconciliacion-plataforma.md`):
+
+- §4.6 / INV-4 — `rate_micro` pasa a almacenarse en la dirección de magnitud grande, con `rate_base_code` / `rate_quote_code` explícitos y conversión por división. La dirección nativa→base de la 1.0 destruía la conversión con tasas de seis cifras.
+- §10 / DP-4 — framework resuelto: NativePHP Mobile v4. Se añaden las consecuencias operativas (semillas en migraciones, `DB::statement()`, FK circular).
+- §7.4 / §7.1 — el teclado propio se construye sin campo de texto. Se retiran las instrucciones `inputView` / `showSoftInputOnFocus`, la medición de altura del teclado y la háptica diferenciada: ninguna es implementable en esta plataforma.
+- §7.2 — se fija el mecanismo de la franja de *pills* y se prohíbe `<bottom-bar>` sin chrome nativo.
+- CA-1.3 — reescrito a algo observable.
 
 ---
 
@@ -222,7 +231,9 @@ CREATE TABLE transactions (
   amount_minor        INTEGER NOT NULL,   -- CON SIGNO, moneda nativa de la cuenta
   currency_code       TEXT NOT NULL,      -- denormalizado desde la cuenta
   base_amount_minor   INTEGER NOT NULL,   -- CON SIGNO, moneda base, CONGELADO
-  rate_micro          INTEGER NOT NULL,   -- nativa -> base, CONGELADO
+  rate_micro          INTEGER NOT NULL,   -- CONGELADO. rate_base -> rate_quote, x1e6
+  rate_base_code      TEXT NOT NULL,      -- moneda de la que parte la tasa
+  rate_quote_code     TEXT NOT NULL,      -- moneda a la que llega la tasa
   rate_id             INTEGER REFERENCES exchange_rates(id),
 
   input_amount_minor  INTEGER,            -- lo que el usuario tecleó
@@ -244,6 +255,37 @@ CREATE INDEX idx_tx_transfer     ON transactions(transfer_group_id);
 ```
 
 **Sobre `input_amount_minor` / `input_currency_code`:** cuando el usuario teclea `20 $` y elige una cuenta en bolívares, `amount_minor` guarda el equivalente en Bs (que afecta el saldo) e `input_*` preserva los 20 USD que la persona realmente pensó y tecleó. Sin estos campos, al editar la transacción el usuario ve una cifra en Bs que nunca escribió y no reconoce.
+
+**Sobre la dirección de la tasa — `[DEBE]` leerse antes de implementar la conversión:**
+
+`rate_micro` se almacena **siempre en la dirección de magnitud grande**, la misma de §4.3: unidades de `rate_quote_code` por **una** unidad de `rate_base_code`, ×1e6. Los dos códigos se persisten explícitamente; la dirección `[NO DEBE]` deducirse de una convención implícita ni del par de monedas.
+
+`[NO DEBE]` almacenarse la tasa en dirección nativa→base. Con base USD y cuenta en VES, esa dirección da `1/40 = 0,025 → 25000`, y la magnitud se degrada hasta destruir la conversión conforme sube la inflación:
+
+| Tasa (Bs/USD) | Invertida (`1/R`, ×1e6) | Error de redondeo |
+|---|---|---|
+| 40 | 25 000 | ~0,004 % |
+| 1 000 | 1 000 | 0,1 % |
+| 100 000 | 10 | **10 %** |
+| 1 000 000 | 1 | **100 %** |
+| > 1 000 000 | **0** | conversión destruida |
+
+El bolívar lleva tres redenominaciones; tasas de seis y siete cifras son históricamente reales en el mercado que §1 declara como caso de diseño de referencia. Con `rate_micro = 10` la tolerancia de una unidad mínima de INV-4 es inalcanzable por varios órdenes de magnitud.
+
+`[DEBE]` La conversión se calcula **dividiendo**, en aritmética entera:
+
+```
+-- cuando la moneda de la cuenta es la quote (caso VES con base USD)
+base_amount_minor = round(amount_minor * 1e6 / rate_micro)
+
+-- cuando la moneda de la cuenta es la base (caso USD con base USD, o cuenta EUR
+-- con tasa EUR->USD ya en dirección grande)
+base_amount_minor = round(amount_minor * rate_micro / 1e6)
+```
+
+`[DEBE]` La rama se elige comparando `currency_code` con `rate_base_code` / `rate_quote_code`, nunca por heurística.
+
+`[DEBE]` Si `currency_code` es igual a la moneda base, `rate_micro = 1000000`, ambos códigos iguales a la moneda base, y `base_amount_minor = amount_minor`.
 
 **Sobre los signos:**
 
@@ -344,7 +386,7 @@ Cada una `[DEBE]` poder verificarse con una consulta. Se recomienda una pantalla
 - **INV-1 — Signo por tipo.** `expense` siempre negativo, `income` siempre positivo. Ninguna fila viola la tabla de signos de 4.6.
 - **INV-2 — Transferencias pareadas.** Todo `transfer_group_id` no nulo agrupa exactamente dos filas vivas, de tipo `transfer`, con signos opuestos y `account_id` distintos.
 - **INV-3 — Líneas cuadradas.** Para toda transacción con líneas: `SUM(lines.amount_minor) = transactions.amount_minor`.
-- **INV-4 — Conversión coherente.** `base_amount_minor` corresponde a aplicar `rate_micro` sobre `amount_minor`, dentro de la tolerancia de redondeo de una unidad mínima.
+- **INV-4 — Conversión coherente.** `base_amount_minor` corresponde a aplicar `rate_micro` sobre `amount_minor` en la dirección declarada por `rate_base_code` / `rate_quote_code` (§4.6), dentro de la tolerancia de redondeo de una unidad mínima. Además: `rate_micro > 0`, y `{rate_base_code, rate_quote_code}` contiene a `currency_code` y a la moneda base.
 - **INV-5 — Moneda consistente.** `transactions.currency_code` es igual a `accounts.currency_code` de su cuenta.
 - **INV-6 — Sin huérfanos.** Ninguna cuenta o categoría con transacciones vivas está eliminada físicamente.
 - **INV-7 — Ejecución trazable.** Todo `projection_item` con `status = 'executed'` tiene `executed_line_id` apuntando a una línea existente, y esa línea pertenece a una transacción no borrada.
@@ -439,7 +481,9 @@ EstadoCaptura {
 }
 ```
 
-Cada token confirmado sale del campo de texto y se materializa como *pill* en el lienzo de feedback.
+Cada token confirmado sale del buffer y se materializa como *pill* en el lienzo de feedback.
+
+`[DEBE]` `EstadoCaptura` vive **íntegramente en PHP**, como propiedades públicas del `NativeComponent` de P2. `amountMinor` se construye dígito a dígito desde los eventos de las teclas y se renderiza como texto; `[NO DEBE]` derivarse del contenido de un campo de texto nativo. El buffer de búsqueda es la única cadena que sí procede de un campo real, y solo existe mientras dura el modo búsqueda (§7.4).
 
 ### 7.2. Disposición vertical de la pantalla de captura
 
@@ -452,6 +496,8 @@ De arriba abajo `[DEBE]`:
 5. Teclado
 
 `[DEBE]` La franja de *pills* queda inmediatamente sobre el teclado, al alcance del pulgar, para poder eliminar una selección con un toque.
+
+`[DEBE]` La franja se implementa como el nodo inmediatamente anterior a la rejilla dentro del mismo `<column>` raíz. `[NO DEBE]` usarse `<bottom-bar>` en P2 salvo que la pantalla lleve además `<top-bar>` o `<bottom-nav>`: sin ese chrome nativo la barra **no se iza y desaparece sin error ni aviso**.
 
 ### 7.3. Teclado numérico propio (modo por defecto)
 
@@ -483,11 +529,18 @@ Rejilla de 4 columnas:
 
 `[DEBE]` La última opción de toda lista es `+ Crear "<texto tecleado>"`, que crea la entidad sin abandonar la captura.
 
-**Implementación:**
-- iOS — sustituir `inputView` del campo por la vista propia; asignar `nil` y llamar `reloadInputViews()` para devolver el teclado del sistema.
-- Android — `showSoftInputOnFocus = false` con vista propia, y `true` para el sistema.
-- `[DEBE]` Medir una vez la altura del teclado del sistema y dar esa misma altura al teclado propio. Sin esto la pantalla salta en cada cambio de modo.
-- `[DEBE]` Emitir retroalimentación háptica distinta en el cambio de modo, para que el usuario perciba la transición sin mirar.
+**Implementación (NativePHP Mobile v4):**
+
+La estrategia es **no tener campo de texto en modo numérico**. Sin campo enfocado no hay teclado de sistema que suprimir, y el problema de la supresión desaparece en vez de resolverse.
+
+- `[DEBE]` **Modo numérico** — el monto se dibuja como `<text>` alimentado por el estado PHP de §7.1. Las teclas son `<pressable>` dentro de `<column>`/`<row>`. `[NO DEBE]` haber ningún elemento de entrada de texto en el árbol mientras se está en modo numérico.
+- `[DEBE]` **Modo búsqueda** — al pulsar `@` o `#` se monta un `<bare-text-input>` (o `<filled-text-input>`) que toma el foco y trae el teclado del sistema con su autocorrector y dictado. Al confirmar o cancelar, ese elemento se desmonta y el árbol vuelve al modo numérico.
+- `[NO DEBE]` usarse el tag `<text-input>` a secas: no está registrado en esta instalación y lanza `Unknown native element type`. Solo existen `<outlined-text-input>`, `<filled-text-input>` y `<bare-text-input>`.
+- `[NO DEBE]` intentarse mantener un campo de texto enfocado con el teclado del sistema suprimido. EDGE no expone `inputView`, `showSoftInputOnFocus`, control de foco ni evento `@focus`. El patrón clásico de teclado personalizado sobre campo nativo **no es implementable** en esta plataforma.
+- El cursor, si se quiere, se dibuja a mano en el modo numérico. No hay campo nativo enfocado del que heredarlo.
+- `[NO DEBE]` intentar medir la altura del teclado del sistema: la plataforma no la expone a PHP. La altura del teclado propio es una constante en dp definida en el diseño. La evitación del teclado del sistema es automática y no configurable.
+- `[NO DEBE]` emitirse retroalimentación háptica en las pulsaciones de tecla ni en el cambio de modo. La única primitiva disponible es una vibración de 200 ms sin parámetros ni estilos, inservible como feedback de teclado. La háptica diferenciada queda **fuera de alcance del MVP** hasta que exista un plugin que exponga estilos de impacto.
+- **Aviso de scroll:** al arrastrar en vertical, las listas cierran el teclado del sistema por decisión del renderer, y no es desactivable desde PHP. Afecta solo al modo búsqueda: desplazar la lista de sugerencias cerrará el teclado.
 
 ### 7.5. Gramática de tokens
 
@@ -585,18 +638,28 @@ Al cerrar una lista `[DEBE]` mostrarse: total estimado, total ejecutado, desviac
 
 ## 10. Stack tecnológico
 
-`[DECIDIR]` — decisión del autor. Recomendación y razones:
+**DP-4 resuelta: NativePHP Mobile v4.**
 
-| Capa | Recomendación | Razón |
+La versión 1.0 de este documento recomendaba Flutter, con una única justificación: *"control total del teclado propio; el requisito de 7.4 es el que decide"*. Esa justificación **ya no aplica**. El teclado propio se construye sin campo de texto (§7.4, "Implementación"), de modo que el requisito deja de discriminar entre frameworks y la decisión pasa a tomarse por el resto de criterios.
+
+| Capa | Decisión | Razón |
 |---|---|---|
-| Framework | Flutter | Control total del teclado propio en ambas plataformas con una sola implementación; el requisito de 7.4 es el que decide |
-| Persistencia | SQLite vía Drift | Tipado en compilación, migraciones versionadas, consultas SQL crudas cuando hagan falta |
-| Estado | Riverpod | Encaja con el objeto `EstadoCaptura` de 7.1 |
-| Búsqueda difusa | Implementación local sobre listas en memoria | Los catálogos de cuentas y categorías son de decenas de elementos |
+| Framework | NativePHP Mobile v4 (Laravel 13, PHP 8.5) | UI nativa real (SwiftUI / Jetpack Compose) desde una sola base en PHP; runtime PHP y SQLite corriendo en el dispositivo |
+| Persistencia | SQLite vía Eloquent + migraciones de Laravel | SQLite es el único driver disponible en dispositivo |
+| Estado | Propiedades públicas del `NativeComponent` + `#[Computed]` | El objeto `EstadoCaptura` de §7.1 vive como propiedades del componente de P2 |
+| Búsqueda difusa | PHP en memoria sobre los catálogos | Cuentas y categorías son decenas de elementos |
 
-Alternativa válida: React Native con `expo-sqlite`, aceptando más fricción en el teclado propio. Nativo puro (Kotlin/Swift) da el mejor teclado pero duplica el trabajo.
+**Consecuencias operativas de la plataforma:**
 
-`[DEBE]` Las migraciones de esquema están versionadas desde la v1 y `settings.schema_version` se mantiene actualizado.
+`[DEBE]` Las migraciones son migraciones de Laravel, versionadas desde la v1. En dispositivo corren solas al arrancar (`migrate --force`) tras instalar o actualizar.
+
+`[DEBE]` `db:seed` **nunca** se ejecuta en dispositivo. Todo dato semilla — monedas de §4.2, las categorías `Sin categoría` de §4.5, las claves de §4.1 — va dentro del `up()` de una migración, e idempotente tanto en instalación limpia como en actualización sobre una base existente del usuario.
+
+`[DEBE]` El índice parcial `idx_tx_date` (§4.6) y la vista `v_account_balances` (§4.10) se crean con `DB::statement()`: el Schema Builder de Laravel no expresa índices parciales ni vistas.
+
+`[DEBE]` La FK circular entre `transaction_lines.projection_item_id` (§4.7) y `projection_items.executed_line_id` (§4.8) se resuelve en tres migraciones: crear `transaction_lines` sin esa FK, crear `projection_items`, y añadir la FK restante en una tercera.
+
+`[DECIDIR]` `settings.schema_version` (§4.1) duplica la tabla `migrations` que Laravel ya mantiene, y un segundo contador a mano se desincroniza. Recomendación: eliminarlo de las claves obligatorias, o redefinirlo como *versión del formato de datos del usuario*, que es una cosa distinta de la versión del esquema.
 
 ---
 
@@ -618,7 +681,7 @@ Omnibarra, teclado propio, cambio de modo, *pills*, gastos e ingresos, conversi�
 
 - **CA-1.1** Registrar un gasto en la moneda de la cuenta toma dos toques usando una sugerencia.
 - **CA-1.2** Registrar `20 $` desde una cuenta en Bs guarda correctamente los seis campos de monto y muestra ambas cifras antes de guardar.
-- **CA-1.3** El cambio de modo de teclado no produce salto de altura perceptible.
+- **CA-1.3** El teclado propio tiene una altura constante declarada en dp, y la franja de *pills* sigue visible y pulsable en los dos modos. Se acepta el salto al abrir el teclado del sistema en modo búsqueda: la plataforma no expone su altura (§7.4).
 - **CA-1.4** Retroceso con buffer vacío cancela el token y devuelve el teclado numérico.
 - **CA-1.5** Editar un gasto de hace tres meses no altera su tasa congelada.
 
@@ -657,7 +720,7 @@ Resolver antes de llegar a la fase indicada.
 | DP-1 | Tasa predeterminada cuando conviven BCV y paralelo | 0 | Ajuste global con sobrescritura por transacción |
 | DP-2 | Captura de fechas pasadas en la omnibarra | 1 | *Pill* de fecha con selector, sin token de teclado |
 | DP-3 | Ítems no planificados durante la ejecución | 3 | Línea sin `projection_item_id`; no crear ítem retroactivo |
-| DP-4 | Framework | 0 | Flutter, por el requisito de teclado propio |
+| DP-4 | ~~Framework~~ **RESUELTA** | 0 | **NativePHP Mobile v4.** Ver §10. La premisa que sostenía Flutter cayó al comprobarse que el teclado propio se construye sin campo de texto |
 | DP-5 | Etiquetas múltiples por transacción | Post-MVP | Fuera de alcance; `#` reemplaza en el MVP |
 | DP-6 | Precio del tier Pro para el mercado objetivo | Post-MVP | Precio local diferenciado o licencia perpetua; 3–5 USD/mes es alto para el mercado descrito |
 
@@ -680,8 +743,7 @@ Resolver antes de llegar a la fase indicada.
 
 ---
 
-> **Nota de archivo:** este documento se conserva tal como fue aprobado. Los conflictos
-> detectados entre la sección 10 (stack) y la plataforma real del repositorio
-> (NativePHP Mobile v4) están registrados en `reconciliacion-plataforma.md`, en esta
-> misma carpeta. **Ese documento no modifica la spec**: enumera lo que hay que decidir
-> o corregir aquí antes de empezar la Fase 0.
+> **Nota de archivo:** la evidencia que respalda los cambios de la 1.1 — con ruta y
+> línea del código de plataforma que se comprobó — está en
+> `reconciliacion-plataforma.md`, en esta misma carpeta. Consúltalo antes de
+> reabrir cualquiera de esas decisiones.

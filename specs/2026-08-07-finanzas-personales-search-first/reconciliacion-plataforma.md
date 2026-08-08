@@ -1,16 +1,28 @@
 # Reconciliación spec ↔ plataforma real
 
-**Estado:** pendiente de resolución por el autor
-**Aplica a:** `spec.md` v1.0 en esta misma carpeta
+**Estado:** resuelto — aplicado en `spec.md` v1.1. Queda un `[DECIDIR]` abierto (B-8).
+**Aplica a:** `spec.md` en esta misma carpeta
 
-Este documento **no modifica la spec**. Registra los conflictos entre `spec.md` y
-la plataforma que realmente tiene el repositorio, más los defectos internos de la
-spec encontrados al revisarla. Cada punto debe resolverse **en `spec.md`** antes de
-empezar la Fase 0.
+Este documento es el **registro de evidencia** detrás de los cambios de la 1.0 a la
+1.1: los conflictos entre la spec original y la plataforma real del repositorio, más
+los defectos internos de la spec encontrados al revisarla. Se conserva para que
+ninguna de esas decisiones se reabra sin volver a ver la prueba.
 
 Todo lo marcado como "verificado" fue comprobado leyendo el código de
 `vendor/nativephp/` y `nativephp/android/`, con ruta y línea. Nada aquí es
 suposición.
+
+| # | Resolución |
+|---|---|
+| B-1 | **Resuelto** — NativePHP Mobile v4. `spec.md` §10, DP-4 |
+| B-2 | **Resuelto** — teclado propio sin campo de texto. §7.4, §7.1 |
+| B-3 | **Resuelto** — CA-1.3 reescrito a criterio observable |
+| B-4 | **Resuelto** — háptica fuera de alcance del MVP. §7.4 |
+| B-5 | **Resuelto** — dirección de tasa invertida y conversión por división. §4.6, INV-4 |
+| B-6 | **Resuelto** — orden de tres migraciones documentado. §10 |
+| B-7 | **Resuelto** — `DB::statement()` para índice parcial y vista. §10 |
+| B-8 | **Abierto** — `schema_version` queda como `[DECIDIR]` en §10 |
+| N-1 | **Resuelto** — franja de *pills* como nodo hermano; `<bottom-bar>` prohibido sin chrome. §7.2 |
 
 ---
 
@@ -263,16 +275,10 @@ autoridad.
 
 ---
 
-## D. Resumen de acciones sobre `spec.md`
+## D. Lo único que sigue abierto
 
-| # | Sección | Acción | Prioridad |
-|---|---|---|---|
-| B-1 | §10, DP-4 | Decidir framework y reescribir la tabla | **Bloqueante** |
-| B-2 | §7.4, §7.1 | Reescribir "Implementación" con la vía `<pressable>` | **Bloqueante** |
-| B-3 | §7.4, CA-1.3 | Reescribir o eliminar el criterio de altura | **Bloqueante** |
-| B-4 | §7.4 | Quitar la háptica diferenciada del alcance | Alta |
-| B-5 | §4.6, INV-4 | Invertir dirección de `rate_micro` y fijar códigos | **Alta — corrupción de datos** |
-| B-6 | §4.7, §4.8 | Nota de orden de migraciones por la FK circular | Media |
-| B-7 | §4.6, §4.10 | Nota de `DB::statement()` para índice parcial y vista | Media |
-| B-8 | §4.1, §10 | Eliminar o redefinir `schema_version` | Media |
-| N-1 | §7.2 | Fijar el mecanismo de la franja de *pills* | Media |
+**B-8 · `settings.schema_version`.** Queda como `[DECIDIR]` al final de §10. No
+bloquea la Fase 0 — se puede implementar el resto del esquema y resolverlo antes de
+cerrarla. Las dos salidas son eliminarlo de las claves obligatorias de §4.1, o
+redefinirlo como versión del *formato de datos del usuario*, distinta de la versión
+del esquema que Laravel ya lleva en su tabla `migrations`.
