@@ -1,6 +1,6 @@
 # Especificación Técnica — App de Finanzas Personales Search-First
 
-**Versión:** 1.4 — Especificación de MVP
+**Versión:** 1.5 — Especificación de MVP
 **Stack:** Laravel + NativePHP for Mobile v4 (SuperNative) + SQLite
 **Destino:** desarrollo guiado por especificación (spec-driven development) asistido por IA
 **Estado:** lista para implementación, con decisiones pendientes marcadas explícitamente
@@ -16,6 +16,7 @@
   - Redirige §0.1 al catálogo local y versionado en vez de a un repositorio externo.
 - **1.3** — introduce **cuenta principal** (`accounts.is_primary`, §4.4, §6.7, INV-9): la cuenta por defecto de captura, deliberadamente independiente de `base_currency`. Ambos ejes pueden diferir — cuenta principal en VES y moneda base en USD es el caso de uso que motivó esta versión, y ya era representable sin cambios en el modelo de datos; lo que faltaba era el concepto de cuenta por defecto. Se resuelve con el mismo patrón de índice único parcial que ya usa `idx_tx_date` (§4.11), sin tocar la aritmética ni la conversión.
 - **1.4** — cierra un hueco: hasta la 1.3, `payee` y `note` existían como columnas (§4.6) y como campos de `EstadoCaptura` (§7.1) **sin ninguna ruta de entrada** en todo el documento. `payee` gana tecla propia y modo de botonera (§7.4, §7.5, §7.7); `note` se captura solo al editar, desde P4 (§6.8). Se añade la regla de normalización de `payee` (§6.6) sin la cual el `GROUP BY` de las sugerencias se fragmenta por diferencias de mayúsculas.
+- **1.5** — corrige un error de la 1.4: al sacar `⇄` de la rejilla se le mandó a "la barra superior", que el documento nombraba pero **nunca definía** — P2 no tenía ninguna. Se define la barra superior de P2 (§7.3) y se fijan los puntos de entrada de la transferencia (§6.3). Al resolverlo aparece un segundo hueco preexistente: §9 no tenía pantalla para el formulario de transferencia pese a que §6.3 especifica sus reglas desde la 1.0. Se añade **P13**.
 
 Toda afirmación sobre la plataforma en este documento fue verificada contra el código de `vendor/nativephp/` y `nativephp/android/`. La evidencia, con ruta y línea, está en `reconciliacion-plataforma.md`.
 
@@ -511,6 +512,22 @@ Flujo `[DEBE]`:
 
 `[NO DEBE]` una transferencia tener categoría ni afectar reportes de gasto o ingreso.
 
+**Puntos de entrada y por qué no está en la botonera.**
+
+Una transferencia necesita cuatro datos —cuenta origen, cuenta destino, monto que sale, monto que entra— y `EstadoCaptura` (§7.1) solo tiene un `accountId`. Nunca fue un token de la omnibarra: en la tabla de §7.7 era la única fila que no fijaba un campo. Por eso vive en su propia pantalla (P13) y no en la rejilla.
+
+`[DEBE]` P13 ser alcanzable desde tres sitios:
+
+| Origen | Precarga |
+|---|---|
+| P5 (cuentas) | nada |
+| P6 (detalle de cuenta) | esa cuenta como origen |
+| Barra superior de P2 (§7.3) | la cuenta principal como origen (§6.7) |
+
+`[DEBE]` La entrada desde P2 descartar el `EstadoCaptura` en curso solo tras confirmarlo con el usuario si había monto tecleado. `[NO DEBE]` perderse una captura a medias por tocar la acción de transferencia sin querer.
+
+**Por qué P6 es el hogar natural:** una transferencia es una operación entre cuentas, igual que la reconciliación de §6.4, que ya se inicia desde ahí. Las dos son operaciones de cuenta, no de captura, y conviene que vivan en el mismo sitio.
+
 ### 6.4. Ajuste de reconciliación
 
 `[DEBE]` El usuario introduce el saldo real observado; la app crea una transacción `adjustment` por la diferencia exacta contra el saldo calculado, con `category_id` nulo.
@@ -618,6 +635,7 @@ Los tres elementos de entrada de texto que sí existen son `<outlined-text-input
 
 De arriba abajo `[DEBE]`:
 
+0. **Barra superior** (`<top-bar>`) — acciones que salen del flujo de captura
 1. Feed de movimientos recientes (área flexible, se comprime)
 2. Lista de sugerencias (visible solo en modo búsqueda o al proponer predicciones)
 3. Línea de entrada (monto o buffer de búsqueda, solo lectura)
@@ -628,7 +646,17 @@ De arriba abajo `[DEBE]`:
 
 `[DEBE]` Ambas botoneras tienen **la misma altura total**, para que el cambio de modo no desplace nada por encima de ellas.
 
-`[DEBE]` Los cinco bloques son nodos hermanos del mismo `<column>` raíz. `[NO DEBE]` usarse `<bottom-bar>` en P2 salvo que la pantalla lleve además `<top-bar>` o `<bottom-nav>`: sin ese chrome nativo la barra **no se iza y desaparece sin error ni aviso**.
+`[DEBE]` Los bloques 1 a 5 son nodos hermanos del mismo `<column>` raíz.
+
+**Sobre la barra superior (bloque 0).** Existe para alojar lo que §7.4 manda sacar de la botonera: acciones que abandonan el flujo de captura. En el MVP contiene una sola, iniciar transferencia (§6.3); los comandos de navegación de Fase 4 se le añaden después.
+
+`[DEBE]` Contener un `<top-bar-action>` por acción. `[NO DEBE]` alojar tokens de `EstadoCaptura`: lo que fija un campo va en la botonera, lo que cambia de pantalla va aquí. Esa es la línea divisoria y no tiene excepciones.
+
+`[DEBE]` Usarse `scroll-behavior` para que la barra se repliegue al desplazar el feed. P2 va justa de alto y una barra fija le roba espacio permanente al bloque que más lo necesita.
+
+**Consecuencia de tener chrome nativo:** con `<top-bar>` presente, `<bottom-bar>` pasa a ser viable en P2 — `resolveBottomBar()` ya se alcanza. Aun así `[NO DEBE]` usarse para la franja de *pills*: los nodos hermanos del `<column>` raíz son más predecibles y no dependen de que el chrome siga presente si la barra se replegara o se retirara. La regla sigue siendo la de §7.3, no la excepción.
+
+**Nota para Fase 4:** `<top-bar>` acepta `search-placeholder`, `search-on-query` y `search-debounce-ms`. La omnibarra-como-buscador de Fase 4 se apoya en esas props en vez de construir un buscador propio.
 
 ### 7.4. Botonera numérica (modo por defecto)
 
@@ -652,7 +680,7 @@ Rejilla de 4 columnas:
 
 `[NO DEBE]` incluirse la tecla `/` en esta botonera. Los comandos de navegación sacan al usuario del flujo de captura y no pertenecen a la botonera de guardado; van en la barra superior. (Además, la navegación por comandos es fase 4.)
 
-**Sobre la desaparición de `⇄` de la rejilla.** Hasta la 1.3 la transferencia ocupaba la decimosexta tecla. `[DEBE]` moverse a la barra superior, por dos razones:
+**Sobre la desaparición de `⇄` de la rejilla.** Hasta la 1.3 la transferencia ocupaba la decimosexta tecla. `[DEBE]` iniciarse desde P5, P6 o la barra superior de P2 (§6.3, §7.3), nunca desde la botonera. Dos razones:
 
 1. **Coherencia con la regla de arriba.** Iniciar una transferencia no fija un token de `EstadoCaptura`: abandona el flujo de gasto y entra en otro que necesita dos cuentas y dos montos (§6.3). Es un cambio de flujo, exactamente lo que esta misma sección manda sacar de la botonera.
 2. **Frecuencia.** Se capturan gastos muchas veces al día y se hacen transferencias unas pocas veces al mes, mientras que el comercio acompaña a la mayoría de los gastos. Con dieciséis posiciones y ninguna libre, la posición se la queda la acción frecuente.
@@ -742,7 +770,7 @@ Este presupuesto se valida en la fase -1 antes de construir nada más.
 | `⌫` con campo vacío | Elimina la última *pill* |
 | Toque en una *pill* | Elimina ese parámetro |
 
-La transferencia se inicia desde la barra superior, no desde la botonera (§7.4).
+La transferencia no aparece en esta tabla porque no fija ningún campo de `EstadoCaptura`: se inicia desde P5, P6 o la barra superior de P2 y abre P13 (§6.3).
 
 `[DEBE]` `@` es siempre reemplazo, nunca acumulación. Si dos `@` significaran transferencia, cada corrección de cuenta se convertiría en una transferencia accidental.
 
@@ -811,14 +839,17 @@ Al cerrar una lista `[DEBE]` mostrarse: total estimado, total ejecutado, desviac
 | P2 | Captura (principal) | Omnibarra, botoneras, *pills*, feed reciente. `accountId` precargado con la cuenta principal |
 | P3 | Feed / historial | Agrupado por día, filtro por cuenta y categoría, edición y borrado |
 | P4 | Detalle de transacción | Todos los campos, líneas si existen, tasa aplicada, origen. Único punto donde se escribe y edita `note` (§6.8) |
-| P5 | Cuentas | Lista con saldos en moneda nativa, cuenta principal fijada primero, total consolidado con tasa visible |
-| P6 | Detalle de cuenta | Movimientos, saldo, botón de reconciliación, marcar como cuenta principal |
+| P5 | Cuentas | Lista con saldos en moneda nativa, cuenta principal fijada primero, total consolidado con tasa visible, acción de nueva transferencia |
+| P6 | Detalle de cuenta | Movimientos, saldo, botón de reconciliación, nueva transferencia desde esta cuenta, marcar como cuenta principal |
 | P7 | Categorías | CRUD, archivado |
 | P8 | Tasas | Historial de tasas, alta manual |
 | P9 | Listas de proyección | Listas activas y cerradas |
 | P10 | Detalle de lista | Ítems, estimados, estado, botón de ejecutar |
 | P11 | Modo ejecución | Recorrido de ítems, captura de monto real, resumen antes de confirmar |
-| P12 | Diagnóstico (oculta) | Verificación de las ocho invariantes, versión de esquema, respaldo de base de datos |
+| P12 | Diagnóstico (oculta) | Verificación de las nueve invariantes, versión de esquema, respaldo de base de datos |
+| P13 | Nueva transferencia | Cuenta origen y destino, monto que sale y monto que entra, tasa implícita derivada y visible, fecha (§6.3) |
+
+`[DEBE]` P13 ser una pantalla propia, no un `<bottom-sheet>` ni un `<modal>`. Son cuatro campos más una tasa derivada que el usuario puede sobrescribir; una hoja inferior deja poco alto útil y compite con el teclado del sistema en cuanto se enfoca un campo. Aquí sí se usan elementos de entrada reales: P13 no tiene botonera propia, así que no aplica la prohibición de §7.2 (ver §6.8).
 
 `[DEBE]` El onboarding (P1) obliga a crear al menos una cuenta con saldo inicial antes de permitir capturar.
 
@@ -911,6 +942,8 @@ Transferencias, ajustes de reconciliación, instantáneas de saldo e invalidaci�
 - **CA-2.3** Una reconciliación deja el saldo calculado igual al saldo real introducido.
 - **CA-2.4** Editar una transacción antigua invalida las instantáneas posteriores y los saldos siguen correctos.
 - **CA-2.5** El usuario puede exportar el archivo `.sqlite` mediante el plugin Share, e importarlo en una instalación limpia recuperando todos sus datos.
+- **CA-2.6** P13 se alcanza desde los tres puntos de entrada de §6.3, y desde P6 llega con esa cuenta precargada como origen.
+- **CA-2.7** Abrir P13 desde P2 con un monto ya tecleado pide confirmación antes de descartar el `EstadoCaptura` en curso.
 
 **Sobre CA-2.5:** una aplicación 100 % local sin sincronización significa que un teléfono perdido o reinstalado borra el historial financiero completo del usuario. El respaldo no es una función Pro ni una comodidad; es la condición para pedirle a alguien que confíe seis meses de datos a la app. Por eso está en el MVP aunque la exportación a PDF y Excel no lo esté (sección 3.2): son cosas distintas.
 
