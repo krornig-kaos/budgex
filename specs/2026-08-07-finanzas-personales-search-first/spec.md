@@ -1,6 +1,6 @@
 # Especificación Técnica — App de Finanzas Personales Search-First
 
-**Versión:** 1.2 — Especificación de MVP
+**Versión:** 1.3 — Especificación de MVP
 **Stack:** Laravel + NativePHP for Mobile v4 (SuperNative) + SQLite
 **Destino:** desarrollo guiado por especificación (spec-driven development) asistido por IA
 **Estado:** lista para implementación, con decisiones pendientes marcadas explícitamente
@@ -14,6 +14,7 @@
   - Corrige §7.6 y Fase -1 contra el runtime real: el feed **no puede** dejar de recalcularse, solo de redibujarse.
   - Retira de §7.5 la háptica diferenciada: no existe en la plataforma.
   - Redirige §0.1 al catálogo local y versionado en vez de a un repositorio externo.
+- **1.3** — introduce **cuenta principal** (`accounts.is_primary`, §4.4, §6.7, INV-9): la cuenta por defecto de captura, deliberadamente independiente de `base_currency`. Ambos ejes pueden diferir — cuenta principal en VES y moneda base en USD es el caso de uso que motivó esta versión, y ya era representable sin cambios en el modelo de datos; lo que faltaba era el concepto de cuenta por defecto. Se resuelve con el mismo patrón de índice único parcial que ya usa `idx_tx_date` (§4.11), sin tocar la aritmética ni la conversión.
 
 Toda afirmación sobre la plataforma en este documento fue verificada contra el código de `vendor/nativephp/` y `nativephp/android/`. La evidencia, con ruta y línea, está en `reconciliacion-plataforma.md`.
 
@@ -189,6 +190,8 @@ Claves obligatorias: `schema_version`, `base_currency`, `decimal_separator`, `gr
 
 `[DECIDIR]` `schema_version` duplica la tabla `migrations` que Laravel ya mantiene, y un segundo contador a mano se desincroniza. Recomendación: redefinirlo como *versión del formato de datos del usuario* —que sirve para validar un respaldo importado (CA-2.5)— y no como espejo de la versión del esquema.
 
+`[DEBE]` No confundirse `base_currency` con la cuenta principal (`accounts.is_primary`, §4.4, §6.7): son ejes independientes. `base_currency` es la unidad de reporte del patrimonio consolidado (§6.2) y **no** exige tener una cuenta en esa moneda. `is_primary` es la cuenta por defecto de captura. Un usuario puede tener su cuenta principal en VES y su moneda base en USD sin ninguna contradicción — es, de hecho, el caso de uso de referencia de este documento (§1).
+
 ### 4.2. `currencies`
 
 ```sql
@@ -233,6 +236,7 @@ CREATE TABLE accounts (
   currency_code         TEXT NOT NULL REFERENCES currencies(code),
   type                  TEXT NOT NULL,     -- 'bank'|'cash'|'digital'|'card'
   initial_balance_minor INTEGER NOT NULL DEFAULT 0,
+  is_primary            INTEGER NOT NULL DEFAULT 0,
   opened_at             TEXT NOT NULL,
   icon                  TEXT,
   color                 TEXT,
@@ -241,9 +245,13 @@ CREATE TABLE accounts (
   created_at            TEXT NOT NULL,
   updated_at            TEXT NOT NULL
 );
+CREATE UNIQUE INDEX idx_accounts_single_primary
+  ON accounts(is_primary) WHERE is_primary = 1;
 ```
 
 `[DEBE]` `currency_code` es inmutable una vez la cuenta tiene movimientos.
+
+`[DEBE]` A lo sumo una cuenta tiene `is_primary = 1`, forzado por el índice único parcial — mismo patrón que `idx_tx_date` (§4.11). Ver §6.7 para las reglas de asignación y reasignación.
 
 ### 4.5. `categories`
 
@@ -439,7 +447,7 @@ Son consecuencias de construir sobre Laravel; no cambian el diseño.
 
 Cada una `[DEBE]` implementarse como **un test de Pest** en `tests/Feature/Invariants/`, ejecutable con `php artisan test`, además de estar disponible en la pantalla oculta de diagnóstico (P12).
 
-**Por qué los tests importan más aquí que en otros proyectos:** el agente implementador trabaja sobre una arquitectura de UI que no conoce (sección 0.1). Estos ocho tests son la señal automática de si el modelo contable sigue intacto después de cada cambio. `[DEBE]` correrlos al cierre de cada fase y ante cualquier modificación de un servicio de `app/Services/`.
+**Por qué los tests importan más aquí que en otros proyectos:** el agente implementador trabaja sobre una arquitectura de UI que no conoce (sección 0.1). Estos nueve tests son la señal automática de si el modelo contable sigue intacto después de cada cambio. `[DEBE]` correrlos al cierre de cada fase y ante cualquier modificación de un servicio de `app/Services/`.
 
 `[DEBE]` La descripción de cada test cita su identificador, por ejemplo
 `it('INV-2: transferencias pareadas comparten transfer_group_id', ...)`.
@@ -452,6 +460,7 @@ Cada una `[DEBE]` implementarse como **un test de Pest** en `tests/Feature/Invar
 - **INV-6 — Sin huérfanos.** Ninguna cuenta o categoría con transacciones vivas está eliminada físicamente.
 - **INV-7 — Ejecución trazable.** Todo `projection_item` con `status = 'executed'` tiene `executed_line_id` apuntando a una línea existente, y esa línea pertenece a una transacción no borrada.
 - **INV-8 — Categoría por tipo.** Una transacción `expense` solo referencia categorías con `kind = 'expense'`; ídem para `income`. Las de tipo `transfer` y `adjustment` tienen `category_id` nulo.
+- **INV-9 — Cuenta principal única.** A lo sumo una cuenta tiene `is_primary = 1` en todo momento — ya forzado por el índice único parcial de §4.4, pero verificable también por consulta. Desde que `settings.first_run_completed = '1'`, exactamente una cuenta **no archivada** lo tiene.
 
 ---
 
@@ -468,6 +477,8 @@ Flujo `[DEBE]`:
 3. Si el usuario pulsa la tecla de moneda, el número pasa a interpretarse en la otra moneda relevante (base ↔ moneda de la cuenta). Un segundo toque abre el selector completo de monedas activas.
 4. Al guardar: si `input_currency_code ≠ currency_code` de la cuenta, se resuelve la tasa vigente para `occurred_at`, se convierte, y se persisten los cuatro campos de D-2 más los dos de `input_*`.
 5. El lienzo de feedback muestra **ambas cifras** mientras la moneda de entrada difiera de la de la cuenta: `20,00 $ ≈ 800,00 Bs`.
+
+`[DEBE]` `accountId` no empieza vacío al abrir P2: se precarga con la cuenta principal. Ver §6.7 para las reglas de esa precarga y §7.1 para dónde vive en el estado.
 
 `[DEBE]` Si no existe tasa aplicable para la fecha, el guardado se bloquea y se ofrece capturar la tasa en línea, sin perder el estado de la omnibarra.
 
@@ -531,6 +542,20 @@ LIMIT 4;
 ```
 
 **Prioridad de producto:** esta función importa más que la botonera modal. Convierte el caso frecuente en dos toques sin escribir nada. La botonera es el camino para lo nuevo; la predicción es el camino para lo habitual, que es la mayoría.
+
+### 6.7. Cuenta principal
+
+`[DEBE]` distinguirse de la moneda base: la cuenta principal es la cuenta **por defecto para capturar**, no la unidad de reporte del patrimonio. Son ejes independientes — ver la nota de §4.1.
+
+`[DEBE]` La primera cuenta creada en el onboarding (P1) se marca `is_primary = 1` automáticamente, en la misma operación que la crea. No hay paso adicional que pedirle al usuario.
+
+`[DEBE]` El usuario puede reasignar la cuenta principal en cualquier momento, con un toque, desde P5 (lista de cuentas) o P6 (detalle de cuenta). La reasignación es inmediata y sin diálogo de confirmación: quitar `is_primary` de la cuenta anterior y ponerlo en la nueva ocurre dentro de la misma transacción de base de datos, para que INV-9 nunca se observe violada entre los dos pasos.
+
+`[DEBE]` Al abrir P2, `EstadoCaptura.accountId` (§7.1) se precarga con la cuenta principal. Una sugerencia de frecuencia (§6.6) o una selección manual con `@` la sobrescriben igual que cualquier otro reemplazo de `accountId` (§7.7) — la precarga es solo el valor inicial, no una restricción.
+
+`[NO DEBE]` archivarse la única cuenta no archivada restante. P1 exige al menos una cuenta antes de permitir capturar (§9); esta regla es la que mantiene esa garantía después del onboarding.
+
+`[DEBE]` Si el usuario archiva la cuenta principal y quedan otras cuentas no archivadas, la app exige elegir la nueva cuenta principal en el mismo flujo de archivado, antes de completarlo. `[NO DEBE]` quedar el sistema sin cuenta principal mientras exista al menos una cuenta no archivada — violaría la mitad "exactamente una" de INV-9.
 
 ---
 
@@ -726,12 +751,12 @@ Al cerrar una lista `[DEBE]` mostrarse: total estimado, total ejecutado, desviac
 
 | # | Pantalla | Contenido mínimo |
 |---|---|---|
-| P1 | Configuración inicial | Moneda base, formato numérico, creación de la primera cuenta con saldo inicial |
-| P2 | Captura (principal) | Omnibarra, botoneras, *pills*, feed reciente |
+| P1 | Configuración inicial | Moneda base, formato numérico, creación de la primera cuenta con saldo inicial (marcada `is_primary` automáticamente, §6.7) |
+| P2 | Captura (principal) | Omnibarra, botoneras, *pills*, feed reciente. `accountId` precargado con la cuenta principal |
 | P3 | Feed / historial | Agrupado por día, filtro por cuenta y categoría, edición y borrado |
 | P4 | Detalle de transacción | Todos los campos, líneas si existen, tasa aplicada, origen |
-| P5 | Cuentas | Lista con saldos en moneda nativa, total consolidado con tasa visible |
-| P6 | Detalle de cuenta | Movimientos, saldo, botón de reconciliación |
+| P5 | Cuentas | Lista con saldos en moneda nativa, cuenta principal fijada primero, total consolidado con tasa visible |
+| P6 | Detalle de cuenta | Movimientos, saldo, botón de reconciliación, marcar como cuenta principal |
 | P7 | Categorías | CRUD, archivado |
 | P8 | Tasas | Historial de tasas, alta manual |
 | P9 | Listas de proyección | Listas activas y cerradas |
@@ -797,10 +822,12 @@ Esquema completo de la sección 4 (incluidas las tablas de proyecciones, aunque 
 
 - **CA-0.1** El esquema completo existe y las migraciones corren limpias desde cero.
 - **CA-0.2** Se puede crear una cuenta con saldo inicial y ver su saldo correcto.
-- **CA-0.3** `php artisan test` corre las ocho invariantes en verde sobre datos sembrados.
+- **CA-0.3** `php artisan test` corre las nueve invariantes en verde sobre datos sembrados.
 - **CA-0.4** La conversión de moneda pasa el test de desbordamiento con un monto de mil millones en moneda local (6.1).
 - **CA-0.5** La conversión pasa el test de precisión con una tasa de siete cifras: el resultado cuadra dentro de una unidad mínima (§4.6, INV-4).
 - **CA-0.6** Ningún servicio de `app/Services/` necesita renderizar una vista para ser probado.
+- **CA-0.7** La primera cuenta creada queda marcada `is_primary = 1` sin acción adicional; crear una segunda cuenta no cambia cuál es la principal (INV-9).
+- **CA-0.8** Archivar la única cuenta no archivada se rechaza. Archivar la cuenta principal habiendo otras disponibles exige elegir la nueva antes de completar la operación (§6.7).
 
 `[DEBE]` Ninguna tabla de la sección 4 se pospone. Retrofitear esquema es la operación más cara del proyecto.
 
@@ -814,6 +841,7 @@ Omnibarra, botoneras nativas, cambio de modo, *pills*, gastos e ingresos, conver
 - **CA-1.4** Retroceso con buffer vacío cancela el token y devuelve la botonera numérica.
 - **CA-1.5** Editar un gasto de hace tres meses no altera su tasa congelada.
 - **CA-1.6** El presupuesto de latencia de 7.6 se mantiene con la pantalla completa y datos reales, no solo con el prototipo de la fase -1.
+- **CA-1.7** Abrir P2 precarga la cuenta principal en `accountId` sin que el usuario la seleccione; una sugerencia de frecuencia o un `@` manual la sobrescriben con normalidad (§6.7).
 
 ### Fase 2 — Integridad contable y respaldo
 
@@ -869,7 +897,8 @@ Resolver antes de llegar a la fase indicada.
 | Término | Definición |
 |---|---|
 | Unidad mínima | Céntimo. Todos los montos son enteros en esta unidad |
-| Moneda base | Moneda de consolidación del sistema, definida en `settings` |
+| Moneda base | Moneda de consolidación del sistema, definida en `settings`. Independiente de la cuenta principal (§6.7) |
+| Cuenta principal | Cuenta con `accounts.is_primary = 1`; precarga `accountId` al abrir P2. A lo sumo una a la vez (INV-9) |
 | Moneda nativa | Moneda propia de una cuenta; inmutable con movimientos |
 | Tasa congelada | Tasa persistida en la transacción al crearla; no se recalcula |
 | Lienzo de feedback | Franja de *pills* sobre la botonera con el estado antes de guardar |
