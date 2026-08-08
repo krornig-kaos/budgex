@@ -16,16 +16,24 @@ behaviour**:
    `specs/TEMPLATE.md`. Specs are markdown, written in **Spanish**. Get it
    approved before writing code.
 2. **Failing tests second.** Write Pest tests covering the spec's numbered
-   acceptance criteria (`CA-n`) and requirements (`RF-n` / `RN-n`). Run them and
-   confirm they fail *for the intended reason* — a test that errors on a missing
-   class is not yet proof of anything. Do not touch `app/` in this step.
+   acceptance criteria and requirements. Run them and confirm they fail *for the
+   intended reason* — a test that errors on a missing class is not yet proof of
+   anything. Do not touch `app/` in this step.
 3. **Implement third.** Write the minimum code to turn those tests green. If the
    implementation reveals the spec was wrong, update the spec, then the tests,
    then the code — in that order.
 
-Coverage rule: every `RF`/`RN` in the spec needs at least one test asserting it.
-Cite the ID in the test description, e.g.
-`it('RF-2: rechaza montos negativos', ...)`.
+Coverage rule: every numbered ID needs at least one test asserting it, and the
+test description cites the ID:
+`it('INV-2: transferencias pareadas comparten transfer_group_id', ...)`.
+The ID vocabulary is per-spec — the product spec uses `D-n` (decisions),
+`INV-n` (invariants), `CA-n.n` (acceptance criteria) and section-numbered
+`[DEBE]` / `[NO DEBE]` rules; `specs/TEMPLATE.md` uses `RF-n` / `RN-n` / `CA-n`
+for smaller feature specs. Follow whichever the spec you are implementing uses.
+
+`INV-n` invariants are special: each one must be expressible as a single SQL
+query, and there is a diagnostics screen (P12) that runs all of them. An
+invariant needs both a test and an entry in that screen.
 
 **Do not write a spec for** low-impact generic fixes: typos, formatting, a
 one-line null guard, dependency bumps, flaky-test repairs. Those still need a
@@ -78,6 +86,10 @@ JS build step. `package-lock.json` is an empty stub.
   static libs). Fully git-ignored (`nativephp/.gitignore` is `*`). Never edit,
   never commit, never read for context.
 - `specs/` — the source of truth for behaviour. `specs/TEMPLATE.md` is the shape.
+  `specs/2026-08-07-finanzas-personales-search-first/` is the product spec that
+  governs the whole MVP; read its `reconciliacion-plataforma.md` before
+  implementing anything from it — that file records where the spec's assumptions
+  do not survive contact with NativePHP.
 
 ## UI conventions enforced by tests
 
