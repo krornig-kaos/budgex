@@ -1,17 +1,21 @@
 # Especificación Técnica — App de Finanzas Personales Search-First
 
-**Versión:** 1.1 — Especificación de MVP
+**Versión:** 1.2 — Especificación de MVP
+**Stack:** Laravel + NativePHP for Mobile v4 (SuperNative) + SQLite
 **Destino:** desarrollo guiado por especificación (spec-driven development) asistido por IA
-**Estado:** aprobada, lista para Fase 0
+**Estado:** lista para implementación, con decisiones pendientes marcadas explícitamente
 
-**Cambios de la 1.0 a la 1.1** — tras verificar la spec contra la plataforma real
-(detalle y evidencia en `reconciliacion-plataforma.md`):
+**Historial:**
 
-- §4.6 / INV-4 — `rate_micro` pasa a almacenarse en la dirección de magnitud grande, con `rate_base_code` / `rate_quote_code` explícitos y conversión por división. La dirección nativa→base de la 1.0 destruía la conversión con tasas de seis cifras.
-- §10 / DP-4 — framework resuelto: NativePHP Mobile v4. Se añaden las consecuencias operativas (semillas en migraciones, `DB::statement()`, FK circular).
-- §7.4 / §7.1 — el teclado propio se construye sin campo de texto. Se retiran las instrucciones `inputView` / `showSoftInputOnFocus`, la medición de altura del teclado y la háptica diferenciada: ninguna es implementable en esta plataforma.
-- §7.2 — se fija el mecanismo de la franja de *pills* y se prohíbe `<bottom-bar>` sin chrome nativo.
-- CA-1.3 — reescrito a algo observable.
+- **1.0** — versión original.
+- **1.1** — resolución de DP-4 (NativePHP), corrección de la dirección de `rate_micro`, teclado propio sin campo de texto.
+- **1.2** — incorpora §0.1 (riesgo de alucinación), D-8 (servicios), §7.2/§7.5 (botoneras propias, sin teclado de sistema), §7.6 (presupuesto de latencia), Fase -1 y CA-2.5 (respaldo). Además:
+  - **Restaura la corrección de `rate_micro` de la 1.1**, que se había perdido al editar sobre la 1.0. Ver §4.6. `bcmath` resuelve el desbordamiento, no la pérdida de precisión al almacenar: son dos fallos distintos.
+  - Corrige §7.6 y Fase -1 contra el runtime real: el feed **no puede** dejar de recalcularse, solo de redibujarse.
+  - Retira de §7.5 la háptica diferenciada: no existe en la plataforma.
+  - Redirige §0.1 al catálogo local y versionado en vez de a un repositorio externo.
+
+Toda afirmación sobre la plataforma en este documento fue verificada contra el código de `vendor/nativephp/` y `nativephp/android/`. La evidencia, con ruta y línea, está en `reconciliacion-plataforma.md`.
 
 ---
 
@@ -34,11 +38,39 @@ Este documento es la fuente de verdad del proyecto. Está escrito para que un ag
 3. Implementa las fases en orden (sección 11). No adelantes pantallas de fases posteriores.
 4. Cada fase termina con sus invariantes verificadas y sus criterios de aceptación cumplidos.
 
+### 0.1. Advertencia crítica sobre SuperNative
+
+`[DEBE]` leerse antes de escribir cualquier componente de interfaz.
+
+SuperNative es la arquitectura de UI nativa de NativePHP for Mobile v4. Es **muy reciente y está en beta**. Ningún modelo de lenguaje tiene conocimiento fiable de ella en sus datos de entrenamiento.
+
+**Consecuencia práctica:** el agente implementador va a inventar componentes EDGE, propiedades y sintaxis con total aparente seguridad. Esa alucinación es el riesgo número uno de este proyecto, por encima de cualquier problema de arquitectura.
+
+Reglas obligatorias:
+
+- `[NO DEBE]` usarse ningún componente o propiedad de SuperNative que no pueda señalarse en el código instalado.
+- `[DEBE]` verificarse contra **el catálogo local**, que está en el repositorio y **coincide con la versión instalada**:
+
+  | Qué | Dónde |
+  |---|---|
+  | 26 elementos núcleo | `vendor/nativephp/mobile/src/NativeServiceProvider.php`, `registerCoreElements()` |
+  | 54 elementos del plugin UI, con su renderer por plataforma | `vendor/nativephp/mobile-ui/nativephp.json`, clave `components` |
+  | `bottom_bar` (caso aparte) | `vendor/nativephp/mobile/src/Edge/NativeElementCollector.php` |
+  | Props reales de cada elemento | `vendor/nativephp/mobile-ui/src/Elements/*.php` |
+  | Renderers, para saber qué hace de verdad una prop | `vendor/nativephp/mobile-ui/resources/{android,ios}/` |
+
+  Son **57 tags autorables**. Un repositorio externo de ejemplos puede ir por delante o por detrás de la versión fijada en `composer.lock`; el código instalado no.
+
+- `[NO DEBE]` usarse `vendor/nativephp/mobile/docs/EDGE-RUNTIME-ARCHITECTURE.md` como referencia. Está marcado como *propuesta arquitectónica* y describe un runtime de memoria compartida `mmap` con parches `NPP1` que **ya no existe**: los ficheros que cita (`NativeUITreeReader.kt`, `NativeUIPatchReader.kt`) no están en el árbol, y `NativeUIBridge.kt` declara que el watcher fue eliminado. El runtime real es el de `NativeElementBridge.kt` + `bridge_jni.cpp`.
+- `[NO DEBE]` tratarse la salida de `php artisan native:validate` como autoridad. Valida contra una lista fija de 30 elementos que no incluye `pressable`, `list`, `lazy_grid`, `bottom_bar` ni los `*_text_input`. Da falsos positivos sobre markup correcto.
+- `[DEBE]` el agente declarar explícitamente cuándo está infiriendo sintaxis en lugar de citarla. Ante la duda, pregunta al autor en vez de proponer código.
+- Toda la lógica de negocio es PHP plano y verificable con tests (D-8). Solo la capa de presentación depende de conocimiento que el agente no tiene.
+
 ---
 
 ## 1. Producto en una frase
 
-Una aplicación de finanzas personales **local-first** para economías con **múltiples monedas en circulación y tasa de cambio volátil**, donde el registro de gastos ocurre mediante una **omnibarra con teclado propio** en dos toques, y donde las compras planificadas se **ejecutan** desde listas previas en lugar de re-teclearse.
+Una aplicación de finanzas personales **local-first** para economías con **múltiples monedas en circulación y tasa de cambio volátil**, donde el registro de gastos ocurre mediante una **omnibarra con botoneras propias** en dos toques, y donde las compras planificadas se **ejecutan** desde listas previas en lugar de re-teclearse.
 
 **Mercado objetivo explícito:** países sin agregación bancaria automática (no existe Plaid/Belvo/open banking usable), con dolarización de facto y pagos fragmentados entre banca local, efectivo en divisa y billeteras digitales. Venezuela es el caso de diseño de referencia; Argentina, Cuba y Líbano son mercados adyacentes.
 
@@ -48,7 +80,7 @@ Una aplicación de finanzas personales **local-first** para economías con **mú
 
 ## 2. Decisiones arquitectónicas fundacionales
 
-Estas siete decisiones son costosas o imposibles de revertir después. Están tomadas.
+Estas ocho decisiones son costosas o imposibles de revertir después. Están tomadas.
 
 ### D-1. Los montos son enteros en unidades mínimas
 
@@ -96,11 +128,21 @@ Para rendimiento se usan instantáneas (`account_snapshots`, sección 4.9), que 
 
 `[DEBE]` Las transacciones usan borrado lógico (`deleted_at`). Las cuentas y categorías usan archivado (`is_archived`) y nunca se eliminan si tienen referencias.
 
-### D-7. Ceros dependencias de red en el MVP
+### D-7. Cero dependencias de red en el MVP
 
 `[DEBE]` La aplicación completa funciona sin conexión. No hay autenticación, no hay servidor, no hay llamadas a API.
 
 `[NO DEBE]` incluirse ninguna librería de red, telemetría o analítica en el MVP.
+
+### D-8. La lógica de negocio vive en servicios PHP planos
+
+`[DEBE]` Toda regla de negocio —conversión de moneda, creación y edición de transferencias, reconciliación, ejecución de proyecciones, cálculo de saldos, sugerencias por frecuencia— reside en clases de servicio de PHP puro bajo `app/Services/`, invocables desde un test sin renderizar nada.
+
+`[NO DEBE]` existir lógica contable dentro de componentes Blade, componentes EDGE ni controladores.
+
+**Justificación doble.** Primero: SuperNative está en beta y puede cambiar bajo tus pies; si la aplicación real vive en servicios, migrar la interfaz —a otra versión de SuperNative, o de vuelta al web view— es reescribir pantallas, no reescribir la app. Segundo: el agente implementador tiene conocimiento sólido de PHP y Laravel, y prácticamente ninguno de SuperNative. Concentrar el valor en la capa que el agente domina reduce el riesgo del proyecto entero.
+
+**Refuerzo desde el runtime:** §7.6 documenta que cada pulsación re-ejecuta `render()` completo. Eso convierte a D-8 en algo más que higiene: cualquier consulta o cálculo que se cuele en la capa de presentación se paga **en cada tecla**. Los servicios son también la frontera de rendimiento.
 
 ---
 
@@ -114,12 +156,13 @@ Para rendimiento se usan instantáneas (`account_snapshots`, sección 4.9), que 
 | Cuentas | Crear, editar, archivar, saldo inicial, moneda nativa |
 | Categorías | Crear, editar, archivar, jerarquía de un nivel |
 | Tasas | Registro manual de tasas con fecha y etiqueta |
-| Captura | Omnibarra + teclado propio, gastos e ingresos |
+| Captura | Omnibarra + botoneras nativas, gastos e ingresos |
 | Movimientos | Transferencias, ajustes de reconciliación |
 | Feed | Historial cronológico, edición y borrado |
 | Proyecciones | Listas de cotejo y proyecciones puntuales |
 | Ejecución | Sesión de ejecución → transacción con líneas + desviación |
 | Sugerencias | Predicción local por frecuencia |
+| Respaldo | Exportar e importar el archivo SQLite (ver CA-2.5) |
 
 ### 3.2. Fuera de alcance del MVP `[NO DEBE]` implementarse
 
@@ -143,6 +186,8 @@ CREATE TABLE settings (
 ```
 
 Claves obligatorias: `schema_version`, `base_currency`, `decimal_separator`, `group_separator`, `locale`, `first_run_completed`.
+
+`[DECIDIR]` `schema_version` duplica la tabla `migrations` que Laravel ya mantiene, y un segundo contador a mano se desincroniza. Recomendación: redefinirlo como *versión del formato de datos del usuario* —que sirve para validar un respaldo importado (CA-2.5)— y no como espejo de la versión del esquema.
 
 ### 4.2. `currencies`
 
@@ -272,14 +317,15 @@ CREATE INDEX idx_tx_transfer     ON transactions(transfer_group_id);
 
 El bolívar lleva tres redenominaciones; tasas de seis y siete cifras son históricamente reales en el mercado que §1 declara como caso de diseño de referencia. Con `rate_micro = 10` la tolerancia de una unidad mínima de INV-4 es inalcanzable por varios órdenes de magnitud.
 
-`[DEBE]` La conversión se calcula **dividiendo**, en aritmética entera:
+**Este fallo es independiente del desbordamiento de §6.1 y `bcmath` no lo arregla.** El desbordamiento ocurre al *operar*; esto ocurre al *almacenar*: cuando `1e6/R` se redondea a un entero pequeño, la información ya se perdió y ninguna aritmética posterior la recupera. Hacen falta las dos correcciones.
+
+`[DEBE]` La conversión se calcula **dividiendo**, con `bcmath` (§6.1):
 
 ```
 -- cuando la moneda de la cuenta es la quote (caso VES con base USD)
 base_amount_minor = round(amount_minor * 1e6 / rate_micro)
 
--- cuando la moneda de la cuenta es la base (caso USD con base USD, o cuenta EUR
--- con tasa EUR->USD ya en dirección grande)
+-- cuando la moneda de la cuenta es la base
 base_amount_minor = round(amount_minor * rate_micro / 1e6)
 ```
 
@@ -377,11 +423,26 @@ LEFT JOIN transactions t
 GROUP BY a.id;
 ```
 
+### 4.11. Notas de implementación del esquema
+
+Son consecuencias de construir sobre Laravel; no cambian el diseño.
+
+`[DEBE]` El índice parcial `idx_tx_date` y la vista `v_account_balances` se crean con `DB::statement()`. El Schema Builder no expresa índices parciales ni vistas.
+
+`[DEBE]` La FK circular entre `transaction_lines.projection_item_id` (§4.7) y `projection_items.executed_line_id` (§4.8) se resuelve en tres migraciones: crear `transaction_lines` sin esa FK, crear `projection_items`, y añadir la FK restante en una tercera.
+
+`[DEBE]` Todo dato semilla —monedas de §4.2, categorías `Sin categoría` de §4.5, claves de §4.1— va dentro del `up()` de una migración, e idempotente tanto en instalación limpia como en actualización sobre la base existente del usuario. En dispositivo corre `migrate --force` al arrancar y **nunca** `db:seed`.
+
 ---
 
 ## 5. Invariantes del sistema
 
-Cada una `[DEBE]` poder verificarse con una consulta. Se recomienda una pantalla oculta de diagnóstico que las corra todas.
+Cada una `[DEBE]` implementarse como **un test de Pest** en `tests/Feature/Invariants/`, ejecutable con `php artisan test`, además de estar disponible en la pantalla oculta de diagnóstico (P12).
+
+**Por qué los tests importan más aquí que en otros proyectos:** el agente implementador trabaja sobre una arquitectura de UI que no conoce (sección 0.1). Estos ocho tests son la señal automática de si el modelo contable sigue intacto después de cada cambio. `[DEBE]` correrlos al cierre de cada fase y ante cualquier modificación de un servicio de `app/Services/`.
+
+`[DEBE]` La descripción de cada test cita su identificador, por ejemplo
+`it('INV-2: transferencias pareadas comparten transfer_group_id', ...)`.
 
 - **INV-1 — Signo por tipo.** `expense` siempre negativo, `income` siempre positivo. Ninguna fila viola la tabla de signos de 4.6.
 - **INV-2 — Transferencias pareadas.** Todo `transfer_group_id` no nulo agrupa exactamente dos filas vivas, de tipo `transfer`, con signos opuestos y `account_id` distintos.
@@ -409,6 +470,16 @@ Flujo `[DEBE]`:
 5. El lienzo de feedback muestra **ambas cifras** mientras la moneda de entrada difiera de la de la cuenta: `20,00 $ ≈ 800,00 Bs`.
 
 `[DEBE]` Si no existe tasa aplicable para la fecha, el guardado se bloquea y se ofrece capturar la tasa en línea, sin perder el estado de la omnibarra.
+
+`[DEBE]` Toda la cadena de conversión se realiza con **bcmath** (`bcmul`, `bcdiv`), no con aritmética entera nativa de PHP.
+
+**Justificación:** los enteros de PHP son de 64 bits (máximo ≈ 9,2 × 10^18). Un monto grande en una moneda hiperinflacionada multiplicado por una tasa escalada a 10^6 puede desbordar silenciosamente y producir cifras absurdas sin lanzar error. `[DEBE]` existir un test que verifique la conversión con un monto de mil millones en la moneda local.
+
+**Disponibilidad verificada:** `bcmath` está compilado en el runtime embebido (`HAVE_BCMATH 1`; símbolos `zif_bcmul`, `zif_bcdiv`, `zif_bcadd` presentes en la librería estática de PHP). `[NO DEBE]` usarse **GMP**: no está compilado (`#undef HAVE_GMP`), y el código que dependa de él fallará en dispositivo aunque funcione en escritorio.
+
+`[NO DEBE]` usarse `float` en ningún punto de la cadena de conversión, ni siquiera como paso intermedio.
+
+`[DEBE]` Recordar que `bcmath` resuelve el **desbordamiento al operar**, no la **pérdida de precisión al almacenar**. Esa segunda la resuelve la dirección de `rate_micro` fijada en §4.6, y las dos son necesarias.
 
 ### 6.2. Patrimonio consolidado
 
@@ -459,11 +530,11 @@ ORDER BY freq DESC, last_seen DESC
 LIMIT 4;
 ```
 
-**Prioridad de producto:** esta función importa más que el teclado modal. Convierte el caso frecuente en dos toques sin escribir nada. El teclado es el camino para lo nuevo; la predicción es el camino para lo habitual, que es la mayoría.
+**Prioridad de producto:** esta función importa más que la botonera modal. Convierte el caso frecuente en dos toques sin escribir nada. La botonera es el camino para lo nuevo; la predicción es el camino para lo habitual, que es la mayoría.
 
 ---
 
-## 7. Omnibarra y teclado
+## 7. Omnibarra y botoneras
 
 ### 7.1. Modelo de estado
 
@@ -481,25 +552,41 @@ EstadoCaptura {
 }
 ```
 
-Cada token confirmado sale del buffer y se materializa como *pill* en el lienzo de feedback.
+`[DEBE]` `EstadoCaptura` vive **íntegramente en PHP**, como propiedades públicas del `NativeComponent` de P2. Cada token confirmado sale del buffer y se materializa como *pill* en el lienzo de feedback.
 
-`[DEBE]` `EstadoCaptura` vive **íntegramente en PHP**, como propiedades públicas del `NativeComponent` de P2. `amountMinor` se construye dígito a dígito desde los eventos de las teclas y se renderiza como texto; `[NO DEBE]` derivarse del contenido de un campo de texto nativo. El buffer de búsqueda es la única cadena que sí procede de un campo real, y solo existe mientras dura el modo búsqueda (§7.4).
+### 7.2. Principio rector: no existe "el teclado"
 
-### 7.2. Disposición vertical de la pantalla de captura
+`[DEBE]` Bajo SuperNative, ambas botoneras son **rejillas de botones nativos que forman parte de la pantalla de captura**, no teclados del sistema. Se construyen con `<pressable>` o `<button>` dentro de `<column>` / `<row>`.
+
+`[NO DEBE]` enfocarse nunca un campo de texto real en la pantalla de captura. En el momento en que uno recibe el foco, iOS o Android levantan su propio teclado y se pierde el control de la interacción: EDGE no expone `inputView`, `showSoftInputOnFocus`, control de foco ni evento `@focus`, así que **no hay forma de recuperarlo desde PHP**.
+
+Los tres elementos de entrada de texto que sí existen son `<outlined-text-input>`, `<filled-text-input>` y `<bare-text-input>`. `[NO DEBE]` usarse ninguno en P2. `[NO DEBE]` usarse el tag `<text-input>` a secas ni `<text-field>`: **no están registrados** y lanzan `Unknown native element type` en tiempo de render.
+
+**Consecuencia:** el monto y el buffer de búsqueda se muestran en un `<text>` de solo lectura, con un cursor dibujado por la aplicación. Toda la entrada llega exclusivamente desde los botones de 7.4 y 7.5.
+
+**Lo que esto elimina:** no hay altura de teclado del sistema que medir —que además la plataforma no expone a PHP—, no hay salto de layout al cambiar de modo, no hay intercambio de `inputView`. El cambio de modo es un cambio de estado en PHP que re-renderiza una rejilla distinta.
+
+**Lo que esto cuesta:** se pierden autocorrector, dictado y pegado del sistema. Es aceptable y probablemente deseable: el modo búsqueda solo filtra entre decenas de nombres de cuentas y categorías creados por el propio usuario, donde el autocorrector estorba más de lo que ayuda. `[DECIDIR]` si se añade un botón explícito de pegar en la línea de entrada (DP-7).
+
+**Beneficio lateral:** los renderers de lista y scroll cierran el teclado del sistema al arrastrar en vertical, y eso no es desactivable desde PHP. Sin teclado de sistema, esa interferencia desaparece.
+
+### 7.3. Disposición vertical de la pantalla de captura
 
 De arriba abajo `[DEBE]`:
 
-1. Feed de movimientos recientes (se comprime al abrir el teclado)
+1. Feed de movimientos recientes (área flexible, se comprime)
 2. Lista de sugerencias (visible solo en modo búsqueda o al proponer predicciones)
-3. Línea de entrada
-4. Franja de *pills* — **siempre visible, nunca tapada por el teclado**
-5. Teclado
+3. Línea de entrada (monto o buffer de búsqueda, solo lectura)
+4. Franja de *pills* — altura fija, siempre visible
+5. Botonera activa
 
-`[DEBE]` La franja de *pills* queda inmediatamente sobre el teclado, al alcance del pulgar, para poder eliminar una selección con un toque.
+`[DEBE]` La franja de *pills* queda inmediatamente sobre la botonera, al alcance del pulgar, para poder eliminar una selección con un toque.
 
-`[DEBE]` La franja se implementa como el nodo inmediatamente anterior a la rejilla dentro del mismo `<column>` raíz. `[NO DEBE]` usarse `<bottom-bar>` en P2 salvo que la pantalla lleve además `<top-bar>` o `<bottom-nav>`: sin ese chrome nativo la barra **no se iza y desaparece sin error ni aviso**.
+`[DEBE]` Ambas botoneras tienen **la misma altura total**, para que el cambio de modo no desplace nada por encima de ellas.
 
-### 7.3. Teclado numérico propio (modo por defecto)
+`[DEBE]` Los cinco bloques son nodos hermanos del mismo `<column>` raíz. `[NO DEBE]` usarse `<bottom-bar>` en P2 salvo que la pantalla lleve además `<top-bar>` o `<bottom-nav>`: sin ese chrome nativo la barra **no se iza y desaparece sin error ni aviso**.
+
+### 7.4. Botonera numérica (modo por defecto)
 
 Rejilla de 4 columnas:
 
@@ -511,38 +598,60 @@ Rejilla de 4 columnas:
 [      guardar      ]
 ```
 
-- `@` — abre modo búsqueda de cuentas
-- `#` — abre modo búsqueda de categorías
+- `@` — cambia a modo búsqueda de cuentas
+- `#` — cambia a modo búsqueda de categorías
 - `$` — alterna la moneda de entrada (ver 6.1)
 - `⇄` — inicia una transferencia
 - `,` — separador decimal según `settings.decimal_separator`
 
-`[NO DEBE]` incluirse la tecla `/` en este teclado. Los comandos de navegación sacan al usuario del flujo de captura y no pertenecen a la botonera de guardado; van en la barra superior. (Además, la navegación por comandos es fase 4.)
+`[NO DEBE]` incluirse la tecla `/` en esta botonera. Los comandos de navegación sacan al usuario del flujo de captura y no pertenecen a la botonera de guardado; van en la barra superior. (Además, la navegación por comandos es fase 4.)
 
 `[DEBE]` La tecla de guardar comunica su estado con texto: `falta cuenta`, `falta monto`, o `guardar 2.300,00 Bs`.
 
-### 7.4. Modo búsqueda
+### 7.5. Botonera de búsqueda (tras `@` o `#`)
 
-`[DEBE]` Al pulsar `@` o `#`, la app cede el control al teclado del sistema (para conservar autocorrector y dictado del usuario) y muestra la lista filtrada por *fuzzy search*.
+`[DEBE]` Es una segunda rejilla de botones nativos con distribución QWERTY compacta, construida por la aplicación. No es el teclado del sistema.
 
-`[DEBE]` Al confirmar una opción, el teclado vuelve automáticamente al modo numérico y el token se convierte en *pill*.
+Contenido mínimo: las 26 letras, espacio, retroceso y confirmar. Sin números, sin símbolos, sin mayúsculas: la búsqueda es difusa e insensible a mayúsculas y acentos.
+
+`[DEBE]` Cada pulsación filtra la lista de la sección 2 por *fuzzy search* sobre el catálogo ya cargado en memoria.
+
+`[DEBE]` Al confirmar una opción, la botonera vuelve automáticamente al modo numérico y el token se convierte en *pill*.
 
 `[DEBE]` La última opción de toda lista es `+ Crear "<texto tecleado>"`, que crea la entidad sin abandonar la captura.
 
-**Implementación (NativePHP Mobile v4):**
+`[NO DEBE]` emitirse retroalimentación háptica en las pulsaciones ni en el cambio de modo. La única primitiva disponible es `Device::vibrate()`, sin parámetros: 200 ms de vibración en Android y la vibración completa del sistema en iOS. No existen estilos de impacto ni tick de selección, así que la háptica *diferenciada* es literalmente inexpresable, y un zumbido de 200 ms por tecla es peor que nada. La transición de modo se comunica **visualmente**: la rejilla cambia por completo, que ya es la señal más fuerte disponible. La háptica diferenciada queda **fuera de alcance del MVP** hasta que exista un plugin que exponga estilos de impacto.
 
-La estrategia es **no tener campo de texto en modo numérico**. Sin campo enfocado no hay teclado de sistema que suprimir, y el problema de la supresión desaparece en vez de resolverse.
+### 7.6. Presupuesto de latencia
 
-- `[DEBE]` **Modo numérico** — el monto se dibuja como `<text>` alimentado por el estado PHP de §7.1. Las teclas son `<pressable>` dentro de `<column>`/`<row>`. `[NO DEBE]` haber ningún elemento de entrada de texto en el árbol mientras se está en modo numérico.
-- `[DEBE]` **Modo búsqueda** — al pulsar `@` o `#` se monta un `<bare-text-input>` (o `<filled-text-input>`) que toma el foco y trae el teclado del sistema con su autocorrector y dictado. Al confirmar o cancelar, ese elemento se desmonta y el árbol vuelve al modo numérico.
-- `[NO DEBE]` usarse el tag `<text-input>` a secas: no está registrado en esta instalación y lanza `Unknown native element type`. Solo existen `<outlined-text-input>`, `<filled-text-input>` y `<bare-text-input>`.
-- `[NO DEBE]` intentarse mantener un campo de texto enfocado con el teclado del sistema suprimido. EDGE no expone `inputView`, `showSoftInputOnFocus`, control de foco ni evento `@focus`. El patrón clásico de teclado personalizado sobre campo nativo **no es implementable** en esta plataforma.
-- El cursor, si se quiere, se dibuja a mano en el modo numérico. No hay campo nativo enfocado del que heredarlo.
-- `[NO DEBE]` intentar medir la altura del teclado del sistema: la plataforma no la expone a PHP. La altura del teclado propio es una constante en dp definida en el diseño. La evitación del teclado del sistema es automática y no configurable.
-- `[NO DEBE]` emitirse retroalimentación háptica en las pulsaciones de tecla ni en el cambio de modo. La única primitiva disponible es una vibración de 200 ms sin parámetros ni estilos, inservible como feedback de teclado. La háptica diferenciada queda **fuera de alcance del MVP** hasta que exista un plugin que exponga estilos de impacto.
-- **Aviso de scroll:** al arrastrar en vertical, las listas cierran el teclado del sistema por decisión del renderer, y no es desactivable desde PHP. Afecta solo al modo búsqueda: desplazar la lista de sugerencias cerrará el teclado.
+Bajo SuperNative no existe capa de scripting en el cliente: **cada pulsación viaja a PHP**. El bucle real, verificado en el runtime, es:
 
-### 7.5. Gramática de tokens
+toque en Compose → evento binario `NPEV` por JNI → PHP despierta del `wait_event` → **`render()` completo** → **`toArray()` completo** → `publish` a un búfer plano binario en el heap del proceso → *upcall* JNI directa → hilo sombra parsea y difunde → recomposición de Compose.
+
+Es **un solo proceso y un solo espacio de direcciones**: no hay red, no hay IPC y no hay memoria compartida entre procesos. Laravel arranca **una vez**; el bucle de eventos vive dentro de una única ejecución de PHP, así que una pulsación no paga arranque de framework.
+
+`[DEBE]` El retraso entre el toque y la actualización de la cifra en pantalla se mantiene **por debajo de 50 ms** en el dispositivo de gama más baja soportado. Referencia del propio framework: por encima de ~30 ms la escritura *se siente* con retraso.
+
+**Lo que la plataforma NO permite, y hay que asumir:**
+
+`[NO DEBE]` especificarse que el feed "no se recalcula" en cada pulsación. **No es posible.** Cada tecla re-ejecuta `render()` entero y reconstruye el objeto `Element` de cada fila del feed. No existe API para publicar un subárbol, ni atributo de memoización por subárbol, ni `shouldUpdate`. Lo único evitable es el **redibujado** nativo, no el recálculo en PHP.
+
+`[DEBE]` Para que el feed no se redibuje ni se re-serialice:
+
+- **Clave estable por fila.** Cada fila del feed lleva `->key()` con un valor derivado del `id` de la transacción. Sin clave estable los identificadores de nodo se desplazan entre frames, el diff falla y el feed se recompone entero en cada tecla. Este es el requisito más fácil de omitir y el más caro.
+- **`#[Computed(persist: true)]`** para la consulta del feed y para los catálogos. Sin `persist`, el caché de `#[Computed]` se vacía en **cada** iteración del bucle, es decir en cada tecla. Es el único mecanismo soportado para que una consulta no se repita por pulsación.
+
+`[DEBE]` Además:
+
+- Los catálogos de cuentas y categorías se cargan una vez al entrar en la pantalla y se mantienen en el estado del componente. `[NO DEBE]` consultarse SQLite en cada pulsación.
+- Las sugerencias por frecuencia (6.6) se calculan una vez al fijar el monto, nunca por tecla.
+- El feed de P2 se limita a un número acotado de filas. El coste en PHP por pulsación crece con el tamaño del árbol, y el feed es el subárbol grande.
+
+**Riesgo conocido — acumulación de latencia.** Los eventos **no** se fusionan: cada pulsación encola su propio render. Los árboles publicados **sí** se sobrescriben. Escribiendo rápido, PHP se retrasa progresivamente y sus renders intermedios se descartan del lado nativo. El síntoma no es que se pierdan teclas, sino que la cifra llega tarde y a tirones. `[DEBE]` probarse a ritmo de escritura real, no pulsando despacio.
+
+Este presupuesto se valida en la fase -1 antes de construir nada más.
+
+### 7.7. Gramática de tokens
 
 | Entrada | Efecto |
 |---|---|
@@ -556,11 +665,11 @@ La estrategia es **no tener campo de texto en modo numérico**. Sin campo enfoca
 
 `[DEBE]` `@` es siempre reemplazo, nunca acumulación. Si dos `@` significaran transferencia, cada corrección de cuenta se convertiría en una transferencia accidental.
 
-`[DEBE]` `Retroceso` hasta vaciar el buffer de búsqueda cancela el token y devuelve el teclado numérico. Sin esta salida el usuario queda atrapado en modo texto.
+`[DEBE]` `Retroceso` hasta vaciar el buffer de búsqueda cancela el token y devuelve la botonera numérica. Sin esta salida el usuario queda atrapado en modo texto.
 
 `[DEBE]` Condición mínima para guardar: `amountMinor` distinto de cero y `accountId` presente. La categoría es opcional y por defecto es `Sin categoría`.
 
-`[DECIDIR]` Captura de fechas pasadas sin lenguaje natural. Recomendación para el MVP: una *pill* de fecha siempre visible que abre un selector al tocarla, en lugar de un token de teclado.
+`[DECIDIR]` Captura de fechas pasadas sin lenguaje natural. Recomendación para el MVP: una *pill* de fecha siempre visible que abre un selector al tocarla, en lugar de un token de botonera.
 
 ---
 
@@ -618,7 +727,7 @@ Al cerrar una lista `[DEBE]` mostrarse: total estimado, total ejecutado, desviac
 | # | Pantalla | Contenido mínimo |
 |---|---|---|
 | P1 | Configuración inicial | Moneda base, formato numérico, creación de la primera cuenta con saldo inicial |
-| P2 | Captura (principal) | Omnibarra, teclado, *pills*, feed reciente |
+| P2 | Captura (principal) | Omnibarra, botoneras, *pills*, feed reciente |
 | P3 | Feed / historial | Agrupado por día, filtro por cuenta y categoría, edición y borrado |
 | P4 | Detalle de transacción | Todos los campos, líneas si existen, tasa aplicada, origen |
 | P5 | Cuentas | Lista con saldos en moneda nativa, total consolidado con tasa visible |
@@ -628,71 +737,97 @@ Al cerrar una lista `[DEBE]` mostrarse: total estimado, total ejecutado, desviac
 | P9 | Listas de proyección | Listas activas y cerradas |
 | P10 | Detalle de lista | Ítems, estimados, estado, botón de ejecutar |
 | P11 | Modo ejecución | Recorrido de ítems, captura de monto real, resumen antes de confirmar |
-| P12 | Diagnóstico (oculta) | Verificación de las ocho invariantes |
+| P12 | Diagnóstico (oculta) | Verificación de las ocho invariantes, versión de esquema, respaldo de base de datos |
 
 `[DEBE]` El onboarding (P1) obliga a crear al menos una cuenta con saldo inicial antes de permitir capturar.
 
 **Justificación:** lo que hace que un usuario confíe en una app de finanzas no es la cantidad de funciones, es que el saldo coincida con lo que dice el banco. Esa fricción inicial es la que compra la confianza.
 
+`[DEBE]` P3 y P6, que muestran historiales potencialmente largos, usan `<list>` o `<virtual-list>`, nunca `<column>` con un `@foreach`. Los primeros virtualizan; `<column>` construye todos los hijos de golpe.
+
 ---
 
 ## 10. Stack tecnológico
 
-**DP-4 resuelta: NativePHP Mobile v4.**
+Decidido: **Laravel + NativePHP for Mobile v4 con SuperNative** (DP-4).
 
-La versión 1.0 de este documento recomendaba Flutter, con una única justificación: *"control total del teclado propio; el requisito de 7.4 es el que decide"*. Esa justificación **ya no aplica**. El teclado propio se construye sin campo de texto (§7.4, "Implementación"), de modo que el requisito deja de discriminar entre frameworks y la decisión pasa a tomarse por el resto de criterios.
-
-| Capa | Decisión | Razón |
+| Capa | Elección | Nota |
 |---|---|---|
-| Framework | NativePHP Mobile v4 (Laravel 13, PHP 8.5) | UI nativa real (SwiftUI / Jetpack Compose) desde una sola base en PHP; runtime PHP y SQLite corriendo en el dispositivo |
-| Persistencia | SQLite vía Eloquent + migraciones de Laravel | SQLite es el único driver disponible en dispositivo |
-| Estado | Propiedades públicas del `NativeComponent` + `#[Computed]` | El objeto `EstadoCaptura` de §7.1 vive como propiedades del componente de P2 |
-| Búsqueda difusa | PHP en memoria sobre los catálogos | Cuentas y categorías son decenas de elementos |
+| Runtime | NativePHP for Mobile v4 | PHP precompilado embebido en el proceso de la app; sin servidor, offline por defecto |
+| Interfaz | SuperNative (componentes EDGE en Blade) | Compila a SwiftUI en iOS y Jetpack Compose en Android; sin web view, sin DOM, sin JavaScript |
+| Persistencia | SQLite vía Eloquent | Migraciones de Laravel versionadas; SQLite es el único driver en dispositivo |
+| Lógica | Servicios PHP planos en `app/Services/` | Ver D-8 |
+| Aritmética | `bcmath` | Verificado presente. **GMP no está compilado** (§6.1) |
+| Tests | Pest | Las ocho invariantes de la sección 5 |
+| Búsqueda difusa | PHP puro sobre arreglos en memoria | Los catálogos son de decenas de elementos |
 
-**Consecuencias operativas de la plataforma:**
+**Consecuencias de esta elección que atraviesan toda la especificación:**
 
-`[DEBE]` Las migraciones son migraciones de Laravel, versionadas desde la v1. En dispositivo corren solas al arrancar (`migrate --force`) tras instalar o actualizar.
+- `[NO DEBE]` usarse Alpine.js, Livewire ni ninguna librería de JavaScript en las pantallas nativas. No existe capa de scripting en el cliente.
+- `[NO DEBE]` asumirse comportamiento de CSS, DOM o web view en las pantallas nativas. El layout es Yoga (flexbox) con clases de utilidad tipo Tailwind, que **no** es CSS completo.
+- `[DEBE]` respetarse el presupuesto de latencia de 7.6, porque cada interacción cruza a PHP y re-renderiza el árbol completo.
+- SuperNative está en beta. `[DEBE]` fijarse la versión exacta de `nativephp/mobile` en `composer.json` y no actualizarla a mitad de una fase (DP-8).
 
-`[DEBE]` `db:seed` **nunca** se ejecuta en dispositivo. Todo dato semilla — monedas de §4.2, las categorías `Sin categoría` de §4.5, las claves de §4.1 — va dentro del `up()` de una migración, e idempotente tanto en instalación limpia como en actualización sobre una base existente del usuario.
-
-`[DEBE]` El índice parcial `idx_tx_date` (§4.6) y la vista `v_account_balances` (§4.10) se crean con `DB::statement()`: el Schema Builder de Laravel no expresa índices parciales ni vistas.
-
-`[DEBE]` La FK circular entre `transaction_lines.projection_item_id` (§4.7) y `projection_items.executed_line_id` (§4.8) se resuelve en tres migraciones: crear `transaction_lines` sin esa FK, crear `projection_items`, y añadir la FK restante en una tercera.
-
-`[DECIDIR]` `settings.schema_version` (§4.1) duplica la tabla `migrations` que Laravel ya mantiene, y un segundo contador a mano se desincroniza. Recomendación: eliminarlo de las claves obligatorias, o redefinirlo como *versión del formato de datos del usuario*, que es una cosa distinta de la versión del esquema.
+**Ruta de escape:** el web view sigue disponible como componente, y la aplicación real vive en servicios (D-8). Si SuperNative resulta inviable —por latencia medida en la fase -1 o por inestabilidad de la beta— se reconstruye la capa de presentación en Blade sobre web view con Alpine para el estado de captura, sin tocar el modelo de datos ni los servicios.
 
 ---
 
 ## 11. Fases de implementación
 
+### Fase -1 — Validación de viabilidad (desechable)
+
+Antes de escribir una sola migración. Una pantalla única para responder la única pregunta que puede invalidar todo el producto: **¿aguanta SuperNative el ritmo de un teclado?**
+
+`[DEBE]` El prototipo incluir **un feed simulado del tamaño real esperado** (por ejemplo 50 filas), aunque sus datos sean estáticos y en memoria.
+
+**Por qué esto importa más que el resto del prototipo:** el coste en PHP por pulsación es proporcional al tamaño del árbol que `render()` reconstruye, y el feed es el subárbol grande. Un prototipo con la rejilla y tres *pills* estáticas mide un árbol diminuto, pasará con holgura y dará una respuesta que **no se parece a la pantalla real**. Ese falso verde es peor que no medir.
+
+Contenido: la rejilla numérica de 7.4 como botones nativos, la QWERTY de 7.5, una línea de entrada de solo lectura que acumula dígitos, una franja de *pills*, y el feed simulado con `->key()` por fila. Sin base de datos, sin modelos, sin servicios.
+
+- **CA-(-1).1** Tecleando a ritmo rápido y sostenido —no pulsando despacio—, la cifra sigue al dedo sin retraso perceptible ni tirones en el dispositivo de gama más baja disponible.
+- **CA-(-1).2** El retraso medido entre toque y actualización se mantiene bajo 50 ms **con el feed presente**. Se mide con la instrumentación del framework: `Perf.Enable` / `Perf.Export` por el puente, y la línea `PERF [Clase] render=… toArray=… publish=… total=…` que el runtime emite al log. `[DEBE]` anotarse `render` y `toArray` por separado: son la parte que crece con la pantalla real.
+- **CA-(-1).3** El cambio entre la rejilla numérica y la QWERTY no desplaza nada por encima de la franja de *pills*.
+- **CA-(-1).4** Se confirma, **contra el código instalado** (§0.1), que existen los primitivos necesarios: rejilla de botones, texto de solo lectura y lista desplazable.
+
+**Si CA-(-1).1 o CA-(-1).2 fallan:** detener, y ejecutar la ruta de escape de la sección 10 antes de continuar. Antes de descartar SuperNative, probar las dos palancas de 7.6 —`->key()` por fila y acotar el número de filas del feed—, porque son la diferencia entre redibujar el feed entero por tecla y no redibujarlo. Este código se descarta después; su único propósito es informar la decisión.
+
 ### Fase 0 — Fundaciones
 
-Esquema completo de la sección 4 (incluidas las tablas de proyecciones, aunque no se usen todavía), migraciones, `settings`, CRUD de monedas, cuentas y categorías, alta manual de tasas, pantalla de diagnóstico con las invariantes.
+Esquema completo de la sección 4 (incluidas las tablas de proyecciones, aunque no se usen todavía), migraciones, `settings`, CRUD de monedas, cuentas y categorías, alta manual de tasas, servicios base en `app/Services/`, las ocho invariantes como tests de Pest, y pantalla de diagnóstico P12.
 
 - **CA-0.1** El esquema completo existe y las migraciones corren limpias desde cero.
 - **CA-0.2** Se puede crear una cuenta con saldo inicial y ver su saldo correcto.
-- **CA-0.3** La pantalla de diagnóstico corre las ocho invariantes sobre datos sembrados.
+- **CA-0.3** `php artisan test` corre las ocho invariantes en verde sobre datos sembrados.
+- **CA-0.4** La conversión de moneda pasa el test de desbordamiento con un monto de mil millones en moneda local (6.1).
+- **CA-0.5** La conversión pasa el test de precisión con una tasa de siete cifras: el resultado cuadra dentro de una unidad mínima (§4.6, INV-4).
+- **CA-0.6** Ningún servicio de `app/Services/` necesita renderizar una vista para ser probado.
 
 `[DEBE]` Ninguna tabla de la sección 4 se pospone. Retrofitear esquema es la operación más cara del proyecto.
 
 ### Fase 1 — Captura
 
-Omnibarra, teclado propio, cambio de modo, *pills*, gastos e ingresos, conversión de moneda de entrada, feed, edición y borrado, sugerencias por frecuencia.
+Omnibarra, botoneras nativas, cambio de modo, *pills*, gastos e ingresos, conversión de moneda de entrada, feed, edición y borrado, sugerencias por frecuencia.
 
 - **CA-1.1** Registrar un gasto en la moneda de la cuenta toma dos toques usando una sugerencia.
 - **CA-1.2** Registrar `20 $` desde una cuenta en Bs guarda correctamente los seis campos de monto y muestra ambas cifras antes de guardar.
-- **CA-1.3** El teclado propio tiene una altura constante declarada en dp, y la franja de *pills* sigue visible y pulsable en los dos modos. Se acepta el salto al abrir el teclado del sistema en modo búsqueda: la plataforma no expone su altura (§7.4).
-- **CA-1.4** Retroceso con buffer vacío cancela el token y devuelve el teclado numérico.
+- **CA-1.3** En ningún momento del flujo de captura aparece el teclado del sistema.
+- **CA-1.4** Retroceso con buffer vacío cancela el token y devuelve la botonera numérica.
 - **CA-1.5** Editar un gasto de hace tres meses no altera su tasa congelada.
+- **CA-1.6** El presupuesto de latencia de 7.6 se mantiene con la pantalla completa y datos reales, no solo con el prototipo de la fase -1.
 
-### Fase 2 — Integridad contable
+### Fase 2 — Integridad contable y respaldo
 
-Transferencias, ajustes de reconciliación, instantáneas de saldo e invalidación, vista de patrimonio consolidado.
+Transferencias, ajustes de reconciliación, instantáneas de saldo e invalidación, vista de patrimonio consolidado, exportación e importación del archivo de base de datos.
 
 - **CA-2.1** Una transferencia entre monedas distintas crea dos filas correctas y el patrimonio total no cambia más allá del diferencial cambiario.
 - **CA-2.2** Borrar un lado de una transferencia borra el otro.
 - **CA-2.3** Una reconciliación deja el saldo calculado igual al saldo real introducido.
 - **CA-2.4** Editar una transacción antigua invalida las instantáneas posteriores y los saldos siguen correctos.
+- **CA-2.5** El usuario puede exportar el archivo `.sqlite` mediante el plugin Share, e importarlo en una instalación limpia recuperando todos sus datos.
+
+**Sobre CA-2.5:** una aplicación 100 % local sin sincronización significa que un teléfono perdido o reinstalado borra el historial financiero completo del usuario. El respaldo no es una función Pro ni una comodidad; es la condición para pedirle a alguien que confíe seis meses de datos a la app. Por eso está en el MVP aunque la exportación a PDF y Excel no lo esté (sección 3.2): son cosas distintas.
+
+`[DEBE]` Comprobarse que el plugin Share está disponible y registrado en la lista de permitidos de `NativeServiceProvider::plugins()` **antes** de comprometer CA-2.5. Un plugin requerido por composer no hace nada hasta que su proveedor aparece en esa lista.
 
 ### Fase 3 — Proyecciones y ejecución
 
@@ -718,11 +853,14 @@ Resolver antes de llegar a la fase indicada.
 | # | Decisión | Fase | Recomendación |
 |---|---|---|---|
 | DP-1 | Tasa predeterminada cuando conviven BCV y paralelo | 0 | Ajuste global con sobrescritura por transacción |
-| DP-2 | Captura de fechas pasadas en la omnibarra | 1 | *Pill* de fecha con selector, sin token de teclado |
+| DP-2 | Captura de fechas pasadas en la omnibarra | 1 | *Pill* de fecha con selector, sin token de botonera |
 | DP-3 | Ítems no planificados durante la ejecución | 3 | Línea sin `projection_item_id`; no crear ítem retroactivo |
-| DP-4 | ~~Framework~~ **RESUELTA** | 0 | **NativePHP Mobile v4.** Ver §10. La premisa que sostenía Flutter cayó al comprobarse que el teclado propio se construye sin campo de texto |
+| DP-4 | ~~Framework~~ | — | **Resuelto:** NativePHP v4 con SuperNative (sección 10) |
 | DP-5 | Etiquetas múltiples por transacción | Post-MVP | Fuera de alcance; `#` reemplaza en el MVP |
 | DP-6 | Precio del tier Pro para el mercado objetivo | Post-MVP | Precio local diferenciado o licencia perpetua; 3–5 USD/mes es alto para el mercado descrito |
+| DP-7 | Botón explícito de pegar en la línea de entrada | 1 | Añadirlo solo si el uso real lo pide; sin campo de texto enfocado no hay pegado del sistema |
+| DP-8 | Versión de `nativephp/mobile` a fijar | -1 | La estable más reciente al iniciar; no actualizar a mitad de fase |
+| DP-9 | Papel de `settings.schema_version` | 0 | Redefinirlo como versión del formato de datos del usuario, para validar respaldos importados (§4.1) |
 
 ---
 
@@ -734,16 +872,22 @@ Resolver antes de llegar a la fase indicada.
 | Moneda base | Moneda de consolidación del sistema, definida en `settings` |
 | Moneda nativa | Moneda propia de una cuenta; inmutable con movimientos |
 | Tasa congelada | Tasa persistida en la transacción al crearla; no se recalcula |
-| Lienzo de feedback | Franja de *pills* sobre el teclado con el estado antes de guardar |
+| Lienzo de feedback | Franja de *pills* sobre la botonera con el estado antes de guardar |
 | *Pill* | Token visual de un parámetro confirmado, eliminable con un toque |
 | Sesión de ejecución | Estado efímero que recorre ítems de una lista y produce una transacción |
 | Desviación | `ejecutado − estimado` de un ítem o lista |
 | Saldo derivado | Saldo calculado desde movimientos, nunca almacenado |
 | Instantánea | Caché reconstruible de saldo a una fecha |
+| SuperNative | Arquitectura de NativePHP v4 que compila Blade a SwiftUI y Jetpack Compose, sin web view |
+| EDGE | Conjunto de 57 elementos Blade nativos de NativePHP. El prefijo `native:` es opcional y este proyecto usa la forma corta: `<column>`, `<pressable>`, `<text>` |
+| Botonera | Rejilla de botones nativos de la app; nunca el teclado del sistema |
+| Servicio | Clase de PHP puro en `app/Services/` con lógica de negocio, probable sin renderizar |
+| Frame / publicación | Un ciclo completo `render() → toArray() → publish`. Ocurre una vez por pulsación (§7.6) |
 
 ---
 
-> **Nota de archivo:** la evidencia que respalda los cambios de la 1.1 — con ruta y
-> línea del código de plataforma que se comprobó — está en
-> `reconciliacion-plataforma.md`, en esta misma carpeta. Consúltalo antes de
-> reabrir cualquiera de esas decisiones.
+> **Evidencia:** todas las afirmaciones sobre la plataforma —57 elementos, ausencia de
+> control de foco, háptica de 200 ms, `bcmath` sí / GMP no, render completo por
+> pulsación, `#[Computed(persist: true)]`, doc de vendor obsoleto— están respaldadas
+> con ruta y línea en `reconciliacion-plataforma.md`. Consúltalo antes de reabrir
+> cualquiera de esas decisiones.

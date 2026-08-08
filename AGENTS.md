@@ -49,7 +49,7 @@ test, but they must not touch `specs/`.
 | Run one file | `php artisan test --compact tests/Feature/NativeHomeTest.php` |
 | Tests + config reset | `composer test` |
 | Format (required before finishing) | `vendor/bin/pint --dirty --format agent` |
-| Lint EDGE components | `php artisan native:validate` |
+| Lint EDGE components (unreliable, see below) | `php artisan native:validate` |
 | New screen (class + blade) | `php artisan native:make Budgets/Index` |
 | New screen test | `php artisan native:make-test Budgets/Index` |
 | Delete a screen | `php artisan native:rm Budgets/Index` |
@@ -106,6 +106,42 @@ JS build step. `package-lock.json` is an empty stub.
 - Icons use SF Symbol / Material names via `<icon name="...">`. `app/Icons/`
   (typed enums) does not exist yet; run `native-ui:generate-icons` if you want
   the enum style.
+
+## EDGE: verified facts that contradict plausible guesses
+
+SuperNative is beta and barely present in model training data, so inventing tags
+and props is the most likely failure mode here. Do not write an element or prop
+you cannot point to in installed code.
+
+- **Authoritative tag list (57).** `NativeServiceProvider::registerCoreElements()`
+  in `vendor/nativephp/mobile/src/` (26) + `vendor/nativephp/mobile-ui/nativephp.json`
+  key `components` (54, overlapping) + `bottom_bar` in `Edge/NativeElementCollector.php`.
+  Props live in `vendor/nativephp/mobile-ui/src/Elements/*.php`; what a prop
+  actually does is in `vendor/nativephp/mobile-ui/resources/{android,ios}/`.
+- **`vendor/nativephp/mobile/docs/EDGE-RUNTIME-ARCHITECTURE.md` is stale.** It is
+  an unbuilt proposal describing an mmap + `NPP1` patch runtime; the files it
+  references do not exist and `NativeUIBridge.kt` says the watcher was removed.
+  Reading it gives a wrong mental model. The real runtime is
+  `NativeElementBridge.kt` + `bridge_jni.cpp`.
+- **`native:validate` gives false positives.** Its `KNOWN_ELEMENTS` list has 30
+  entries and omits `pressable`, `list`, `lazy_grid`, `bottom_bar`, `canvas` and
+  the `*_text_input` family. Do not treat its output as authority.
+- **`<text-input>` and `<text-field>` are not registered.** Only
+  `<outlined-text-input>`, `<filled-text-input>`, `<bare-text-input>`. The
+  `nativephp-mobile` skill's `<native:text-input>` example is stale for this install.
+- **Every event re-runs `render()` and rebuilds the whole tree.** There is no
+  partial-publish API and no per-subtree memo attribute. Consequences that matter:
+  `#[Computed]` clears every loop iteration unless declared
+  `#[Computed(persist: true)]`, and list rows need a stable `->key()` or the
+  native diff fails and the whole list recomposes on every interaction.
+- **`<bottom-bar>` silently no-ops** on screens without `<top-bar>` or
+  `<bottom-nav>` — `resolveBottomBar()` is only reached from the native-chrome
+  branches. Use `<floating-overlay>` or a plain sibling node instead.
+- **No focus control.** No `@focus`, no autofocus, no way to suppress the system
+  keyboard on a focused field. Custom keypads must avoid text inputs entirely.
+- **Haptics are one 200 ms buzz**, no parameters, no impact styles.
+- **`bcmath` is compiled in; GMP is not** (`HAVE_BCMATH 1`, `#undef HAVE_GMP`).
+  GMP code passes on desktop and fails on device.
 
 ## Testing quirks
 

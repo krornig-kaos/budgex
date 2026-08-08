@@ -1,7 +1,11 @@
 # Reconciliación spec ↔ plataforma real
 
-**Estado:** resuelto — aplicado en `spec.md` v1.1. Queda un `[DECIDIR]` abierto (B-8).
+**Estado:** aplicado en `spec.md` v1.2.
 **Aplica a:** `spec.md` en esta misma carpeta
+
+Dos rondas de verificación. La **ronda 1** (secciones A–D) revisó la spec 1.0 contra
+la plataforma. La **ronda 2** (sección E) revisó la 1.1 del autor, que introdujo
+requisitos nuevos sobre el runtime.
 
 Este documento es el **registro de evidencia** detrás de los cambios de la 1.0 a la
 1.1: los conflictos entre la spec original y la plataforma real del repositorio, más
@@ -275,10 +279,182 @@ autoridad.
 
 ---
 
-## D. Lo único que sigue abierto
+## D. Lo único que sigue abierto de la ronda 1
 
-**B-8 · `settings.schema_version`.** Queda como `[DECIDIR]` al final de §10. No
-bloquea la Fase 0 — se puede implementar el resto del esquema y resolverlo antes de
-cerrarla. Las dos salidas son eliminarlo de las claves obligatorias de §4.1, o
-redefinirlo como versión del *formato de datos del usuario*, distinta de la versión
-del esquema que Laravel ya lleva en su tabla `migrations`.
+**B-8 · `settings.schema_version`.** Ahora es **DP-9** en §12, con la recomendación de
+redefinirlo como versión del *formato de datos del usuario* — que sí tiene un uso
+real desde que existe CA-2.5: validar un respaldo antes de importarlo. No bloquea la
+Fase 0.
+
+---
+
+## E. Ronda 2 — verificación de la 1.1 del autor
+
+La 1.1 del autor se editó sobre la 1.0, no sobre la 1.1 anterior, de modo que
+revirtió correcciones ya aplicadas. Además introdujo requisitos nuevos sobre el
+runtime que hubo que verificar.
+
+### E-0 · Regresión: la corrección de `rate_micro` se había perdido — **RESTAURADA**
+
+La 1.1 del autor volvía a `rate_micro -- nativa -> base` en §4.6 y a la redacción
+original de INV-4, sin `rate_base_code` / `rate_quote_code`.
+
+`bcmath` (§6.1, nuevo en esa versión) **no sustituye** esta corrección: ataca el
+desbordamiento al *operar*, mientras que el fallo de `rate_micro` ocurre al
+*almacenar*. Cuando `1e6/R` se redondea a un entero pequeño la información ya se
+perdió, y ninguna aritmética posterior —por exacta que sea— la recupera. El riesgo
+era mayor que antes, porque la presencia de un `[DEBE]` numérico prominente da la
+impresión de que la aritmética ya está cubierta.
+
+Restaurado en `spec.md` §4.6 e INV-4, con la explicación de por qué son dos fallos
+distintos. Añadido **CA-0.5** para que exista un test de precisión con tasa de siete
+cifras, junto al de desbordamiento (CA-0.4).
+
+### E-1 · `bcmath` — **DISPONIBLE.** GMP — **AUSENTE**
+
+Verificado en el runtime embebido de Android:
+
+- `nativephp/android/app/src/main/cpp/include/php_config.h:394` → `#define HAVE_BCMATH 1`
+- `nm` sobre `nativephp/android/app/src/main/staticLibs/arm64-v8a/libphp.a` → símbolos
+  `zif_bcadd`, `zif_bcmul`, `zif_bcdiv`, `bcmath_module` presentes.
+- `php_config.h:848` → `/* #undef HAVE_GMP */`
+
+El `[DEBE]` de bcmath de §6.1 es implementable. Añadida a la spec la prohibición
+explícita de GMP: está en el `php.ini` de escritorio de muchos entornos, así que un
+servicio que lo use pasará los tests locales y fallará en dispositivo.
+
+### E-2 · "El feed no se recalcula por pulsación" — **IMPOSIBLE.** Reescrito
+
+La 1.1 del autor exigía en §7.6: *"El re-render de una pulsación toca únicamente la
+línea de entrada y la franja de pills. `[NO DEBE]` recalcularse ni redibujarse el
+feed."*
+
+Hay que separar los dos verbos:
+
+- **"redibujarse" — alcanzable.** El diff del lado nativo devuelve la referencia del
+  nodo anterior cuando `layout`, `style`, `onPress` y `props` no cambiaron, y
+  `key(node.id)` permite a Compose saltarse la recomposición. Con el flag de
+  memoización de subárbol activo, el subárbol ni siquiera se re-parsea.
+- **"recalcularse" — imposible.** El bucle de eventos es
+  `render() → toArray() → publish → wait_event`, y **`render()` se re-ejecuta entero
+  en cada iteración**. La superficie completa PHP→nativo es
+  `nativephp_element_init` / `_publish` / `_wait_event` / `_reset` / `_shutdown`:
+  **no existe función para publicar un subárbol**, ni atributo de memoización por
+  subárbol, ni `shouldUpdate`. La memoización que sí existe opera *después* de
+  construir el nodo y de recorrer todos sus descendientes — ahorra payload, y de
+  hecho **añade** trabajo de CPU en PHP (un `serialize()` + hash por nodo).
+
+Reescrito en `spec.md` §7.6 como `[NO DEBE]` especificarse esa exigencia, más los dos
+mecanismos que sí funcionan:
+
+- **`->key()` por fila del feed.** Sin clave estable los ids de nodo se desplazan, el
+  diff falla y el feed se recompone entero en cada tecla. Es el requisito más fácil
+  de omitir y el más caro.
+- **`#[Computed(persist: true)]`.** El caché de `#[Computed]` se vacía en **cada**
+  iteración del bucle salvo que se declare `persist`. Es el único mecanismo soportado
+  para que la consulta del feed no se repita por pulsación.
+
+Ambos son ahora `[DEBE]` en §7.6, y D-8 gana un párrafo: cualquier cálculo que se
+cuele en la presentación se paga por tecla.
+
+### E-3 · Descripción del transporte — **INEXACTA.** Corregida
+
+La 1.1 decía *"devuelve un descriptor binario por memoria compartida"*. El mecanismo
+real es un **búfer plano binario en el heap del proceso** (`malloc`, magia `NPHE`,
+paso de 161 bytes por nodo), expuesto a Kotlin como `NewDirectByteBuffer` sin copia y
+empujado por una **llamada JNI directa** desde el hilo de PHP. Los eventos van en
+sentido contrario como tramas `NPEV` sobre un mutex/condvar de pthreads.
+
+No hay `mmap`, no hay memoria compartida entre procesos y no hay proceso separado:
+todo ocurre en un único espacio de direcciones. La corrección importa porque §0.1 de
+la propia spec prohíbe afirmar sobre la plataforma lo que no se puede señalar en el
+código.
+
+### E-4 · Háptica diferenciada — **REGRESIÓN.** Retirada otra vez
+
+La 1.1 del autor reintrodujo en §7.5 el `[DEBE]` *"emitir retroalimentación háptica
+distinta en el cambio de modo"*, que la ronda 1 ya había retirado (B-4).
+
+Sigue siendo imposible: `Device::vibrate()` no acepta parámetros; Android emite
+`createOneShot(200, DEFAULT_AMPLITUDE)` y iOS `kSystemSoundID_Vibrate`. Cero
+ocurrencias de `UIImpactFeedbackGenerator`, `UISelectionFeedbackGenerator` o
+`performHapticFeedback` en todo `vendor/nativephp/mobile/`. No hay estilos, luego
+"distinta" es inexpresable, y 200 ms por tecla es peor que no vibrar.
+
+Retirada de §7.5, con la señal de transición reasignada a lo visual —la rejilla
+cambia entera, que es la señal más fuerte disponible— y anotada como fuera de alcance
+del MVP.
+
+### E-5 · El prototipo de la Fase -1 medía lo que no es — **CORREGIDO**
+
+La 1.1 especificaba el prototipo como *"sin base de datos, sin modelo… la rejilla, una
+línea de entrada y una franja de tres pills estáticas. Nada más."*
+
+Dado E-2, el coste en PHP por pulsación es proporcional al tamaño del árbol que
+`render()` reconstruye, y **el feed es el subárbol grande**. Un prototipo sin feed mide
+un árbol diminuto, pasa con holgura, y produce un verde que no dice nada sobre la
+pantalla real. Es un falso positivo en la única prueba que puede matar el producto.
+
+Corregido: el prototipo `[DEBE]` incluir un feed simulado del tamaño real esperado
+(~50 filas, datos estáticos, con `->key()` por fila). CA-(-1).2 mide **con el feed
+presente** y exige anotar `render` y `toArray` por separado.
+
+También se concretó **cómo** medir, que la 1.1 no decía: `Perf.Enable` / `Perf.Export`
+por el puente, y la línea `PERF [Clase] render=… toArray=… publish=… total=…` que el
+runtime emite al log.
+
+Dato útil para calibrar: el propio framework fija su listón en *"por encima de ~30 ms
+la escritura se siente con retraso"*, más estricto que los 50 ms de la spec. Su
+estimación del tramo no-PHP es ~5–13 ms, lo que deja ~35–45 ms de presupuesto para
+`render + toArray`. **No hay ninguna medición de NativePHP publicada en el
+repositorio**: los números de referencia que trae son de Swift, Flutter, React Native
+y Kotlin. Por eso la Fase -1 es imprescindible y no puede sustituirse por confianza en
+la documentación.
+
+### E-6 · Riesgo nuevo detectado: acumulación de latencia al escribir rápido
+
+No estaba en ninguna versión de la spec. Los **eventos no se fusionan** —cada
+pulsación encola su propio render en una cola sin límite— pero los **árboles
+publicados sí se sobrescriben**. Escribiendo rápido, PHP se retrasa progresivamente y
+sus renders intermedios se descartan del lado nativo.
+
+El síntoma no es pérdida de teclas sino cifra a destiempo y a tirones, y **no aparece
+pulsando despacio**, que es exactamente como se prueba un prototipo a mano. Añadido a
+§7.6 como riesgo conocido y a CA-(-1).1 como condición de prueba.
+
+### E-7 · Tags inexistentes citados en la propia spec — **CORREGIDOS**
+
+§7.2 de la 1.1 mencionaba `native:text-field`, y el glosario `<native:button>`.
+`text-field` no existe en el catálogo; `text_input` a secas existe como clase pero
+**no está registrado** en esta instalación. Los tres reales son
+`<outlined-text-input>`, `<filled-text-input>`, `<bare-text-input>`. El prefijo
+`native:` es opcional y este proyecto usa la forma corta.
+
+Corregido en §7.2 y en el glosario. Es menor en consecuencias pero relevante en
+credibilidad: aparecía en el mismo documento cuya §0.1 advierte contra inventar tags.
+
+### E-8 · Fuente de verdad de §0.1 — **REDIRIGIDA a local**
+
+La 1.1 exigía clonar un repositorio externo de referencia. El catálogo autoritativo
+**ya está en el repositorio y coincide con la versión instalada**: 26 elementos núcleo
+en `NativeServiceProvider::registerCoreElements()`, 54 en
+`vendor/nativephp/mobile-ui/nativephp.json` bajo `components`, más `bottom_bar` en
+`NativeElementCollector.php`. Total 57 tags, con sus props en
+`vendor/nativephp/mobile-ui/src/Elements/*.php` y su comportamiento real en los
+renderers de `resources/{android,ios}/`.
+
+Un repositorio externo puede ir por delante o por detrás de lo fijado en
+`composer.lock`; el código instalado no. Dado que §0.1 existe precisamente para evitar
+sintaxis inventada, apuntarla a una fuente que puede divergir de la versión instalada
+va en contra de su propio objetivo.
+
+Añadidas además dos trampas a §0.1:
+
+- **`vendor/nativephp/mobile/docs/EDGE-RUNTIME-ARCHITECTURE.md` está obsoleto.** Se
+  presenta como propuesta arquitectónica y describe un runtime `mmap` + parches `NPP1`
+  que ya no existe; los ficheros que cita no están en el árbol y `NativeUIBridge.kt`
+  declara eliminado el watcher. Un agente que lo lea para "documentarse" saldrá con un
+  modelo mental equivocado del runtime.
+- **`php artisan native:validate` da falsos positivos.** Valida contra una lista fija
+  de 30 elementos que no incluye `pressable`, `list`, `lazy_grid`, `bottom_bar` ni los
+  `*_text_input`.
