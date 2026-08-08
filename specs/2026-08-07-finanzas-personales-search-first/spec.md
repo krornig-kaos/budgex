@@ -1,6 +1,6 @@
 # Especificación Técnica — App de Finanzas Personales Search-First
 
-**Versión:** 1.3 — Especificación de MVP
+**Versión:** 1.4 — Especificación de MVP
 **Stack:** Laravel + NativePHP for Mobile v4 (SuperNative) + SQLite
 **Destino:** desarrollo guiado por especificación (spec-driven development) asistido por IA
 **Estado:** lista para implementación, con decisiones pendientes marcadas explícitamente
@@ -15,6 +15,7 @@
   - Retira de §7.5 la háptica diferenciada: no existe en la plataforma.
   - Redirige §0.1 al catálogo local y versionado en vez de a un repositorio externo.
 - **1.3** — introduce **cuenta principal** (`accounts.is_primary`, §4.4, §6.7, INV-9): la cuenta por defecto de captura, deliberadamente independiente de `base_currency`. Ambos ejes pueden diferir — cuenta principal en VES y moneda base en USD es el caso de uso que motivó esta versión, y ya era representable sin cambios en el modelo de datos; lo que faltaba era el concepto de cuenta por defecto. Se resuelve con el mismo patrón de índice único parcial que ya usa `idx_tx_date` (§4.11), sin tocar la aritmética ni la conversión.
+- **1.4** — cierra un hueco: hasta la 1.3, `payee` y `note` existían como columnas (§4.6) y como campos de `EstadoCaptura` (§7.1) **sin ninguna ruta de entrada** en todo el documento. `payee` gana tecla propia y modo de botonera (§7.4, §7.5, §7.7); `note` se captura solo al editar, desde P4 (§6.8). Se añade la regla de normalización de `payee` (§6.6) sin la cual el `GROUP BY` de las sugerencias se fragmenta por diferencias de mayúsculas.
 
 Toda afirmación sobre la plataforma en este documento fue verificada contra el código de `vendor/nativephp/` y `nativephp/android/`. La evidencia, con ruta y línea, está en `reconciliacion-plataforma.md`.
 
@@ -543,6 +544,14 @@ LIMIT 4;
 
 **Prioridad de producto:** esta función importa más que la botonera modal. Convierte el caso frecuente en dos toques sin escribir nada. La botonera es el camino para lo nuevo; la predicción es el camino para lo habitual, que es la mayoría.
 
+**Normalización de `payee` — `[DEBE]`, y su ausencia degrada esta función en silencio.**
+
+La consulta agrupa por `payee`, que es texto libre. `Farmatodo`, `farmatodo` y `FARMATODO` son tres grupos distintos para SQL, así que doce visitas al mismo comercio pueden fragmentarse en tres sugerencias de cuatro visitas cada una y quedar por debajo del umbral de las cuatro primeras. El fallo no da error: solo hace que las sugerencias empeoren sin explicación.
+
+`[DEBE]` Al confirmar el modo comercio (§7.5), si el texto tecleado coincide con un `payee` existente ignorando mayúsculas y acentos, se persiste **la grafía ya almacenada**, no la recién tecleada. Solo si no hay coincidencia se guarda el texto tal cual, y esa pasa a ser la grafía canónica de ese comercio.
+
+`[NO DEBE]` normalizarse el valor mostrado al usuario ni añadirse una columna `payee_normalized`. La comparación se hace al confirmar, contra el catálogo que ya está en memoria; el almacenamiento sigue siendo el texto que el usuario eligió la primera vez.
+
 ### 6.7. Cuenta principal
 
 `[DEBE]` distinguirse de la moneda base: la cuenta principal es la cuenta **por defecto para capturar**, no la unidad de reporte del patrimonio. Son ejes independientes — ver la nota de §4.1.
@@ -556,6 +565,16 @@ LIMIT 4;
 `[NO DEBE]` archivarse la única cuenta no archivada restante. P1 exige al menos una cuenta antes de permitir capturar (§9); esta regla es la que mantiene esa garantía después del onboarding.
 
 `[DEBE]` Si el usuario archiva la cuenta principal y quedan otras cuentas no archivadas, la app exige elegir la nueva cuenta principal en el mismo flujo de archivado, antes de completarlo. `[NO DEBE]` quedar el sistema sin cuenta principal mientras exista al menos una cuenta no archivada — violaría la mitad "exactamente una" de INV-9.
+
+### 6.8. `note` — solo al editar
+
+`[NO DEBE]` capturarse `note` en P2. Es texto libre, largo y ocasional; meterlo en un flujo diseñado para dos toques penaliza el 95 % de las capturas por el 5 % que lleva nota.
+
+`[DEBE]` `note` se añade y se edita desde P4 (detalle de transacción), y ahí `[DEBE]` usarse un elemento de entrada de texto real —`<outlined-text-input>` o `<filled-text-input>`— con el teclado del sistema, incluido su autocorrector y dictado, que para prosa sí ayudan.
+
+**Esto no contradice §7.2.** La prohibición de campos de texto es específica de P2 y existe porque allí compiten con la botonera propia. P4 no tiene botonera, así que no hay conflicto: el teclado del sistema puede aparecer con normalidad. `[DEBE]` no extenderse esa prohibición a las demás pantallas.
+
+`[DEBE]` `EstadoCaptura.note` (§7.1) se conserva en el modelo de estado aunque P2 no lo escriba: la sesión de ejecución (§8.2) y flujos posteriores pueden fijarlo antes de crear la transacción. En la captura manual queda siempre nulo.
 
 ---
 
@@ -619,31 +638,66 @@ Rejilla de 4 columnas:
 1  2  3  @
 4  5  6  #
 7  8  9  $
-,  0  ⌫  ⇄
+,  0  ⌫  ⌂
 [      guardar      ]
 ```
 
 - `@` — cambia a modo búsqueda de cuentas
 - `#` — cambia a modo búsqueda de categorías
+- `⌂` — cambia a modo comercio (`payee`), ver §7.5
 - `$` — alterna la moneda de entrada (ver 6.1)
-- `⇄` — inicia una transferencia
 - `,` — separador decimal según `settings.decimal_separator`
+
+`[DEBE]` La tecla de comercio se dibuja con un icono (`<icon>`), no con un glifo de texto. `@` y `#` son convenciones reconocibles; para "comercio" no existe ninguna, y un símbolo arbitrario como `&` no comunica nada. Al ser botones nativos dibujados por la app, un icono no cuesta nada. El nombre exacto del icono se resuelve en implementación contra el catálogo local (§0.1); `⌂` en este documento es solo notación.
 
 `[NO DEBE]` incluirse la tecla `/` en esta botonera. Los comandos de navegación sacan al usuario del flujo de captura y no pertenecen a la botonera de guardado; van en la barra superior. (Además, la navegación por comandos es fase 4.)
 
+**Sobre la desaparición de `⇄` de la rejilla.** Hasta la 1.3 la transferencia ocupaba la decimosexta tecla. `[DEBE]` moverse a la barra superior, por dos razones:
+
+1. **Coherencia con la regla de arriba.** Iniciar una transferencia no fija un token de `EstadoCaptura`: abandona el flujo de gasto y entra en otro que necesita dos cuentas y dos montos (§6.3). Es un cambio de flujo, exactamente lo que esta misma sección manda sacar de la botonera.
+2. **Frecuencia.** Se capturan gastos muchas veces al día y se hacen transferencias unas pocas veces al mes, mientras que el comercio acompaña a la mayoría de los gastos. Con dieciséis posiciones y ninguna libre, la posición se la queda la acción frecuente.
+
+`[NO DEBE]` ampliarse la rejilla a cinco filas o cinco columnas para conservar `⇄`. Una quinta columna estrecha las teclas y empeora el alcance del pulgar; una quinta fila rompe la igualdad de altura entre botoneras que exige §7.3.
+
 `[DEBE]` La tecla de guardar comunica su estado con texto: `falta cuenta`, `falta monto`, o `guardar 2.300,00 Bs`.
 
-### 7.5. Botonera de búsqueda (tras `@` o `#`)
+### 7.5. Botonera de búsqueda (tras `@`, `#` o `⌂`)
 
 `[DEBE]` Es una segunda rejilla de botones nativos con distribución QWERTY compacta, construida por la aplicación. No es el teclado del sistema.
 
 Contenido mínimo: las 26 letras, espacio, retroceso y confirmar. Sin números, sin símbolos, sin mayúsculas: la búsqueda es difusa e insensible a mayúsculas y acentos.
 
+`[DEBE]` Es **la misma botonera** en los tres modos. Solo cambia a qué campo de `EstadoCaptura` apunta y qué catálogo filtra:
+
+| Tecla | Campo | Catálogo |
+|---|---|---|
+| `@` | `accountId` | cuentas no archivadas |
+| `#` | `categoryId` | categorías no archivadas del `kind` correspondiente |
+| `⌂` | `payee` | valores distintos de `payee` ya usados (ver abajo) |
+
 `[DEBE]` Cada pulsación filtra la lista de la sección 2 por *fuzzy search* sobre el catálogo ya cargado en memoria.
 
 `[DEBE]` Al confirmar una opción, la botonera vuelve automáticamente al modo numérico y el token se convierte en *pill*.
 
-`[DEBE]` La última opción de toda lista es `+ Crear "<texto tecleado>"`, que crea la entidad sin abandonar la captura.
+`[DEBE]` La última opción de las listas de cuentas y categorías es `+ Crear "<texto tecleado>"`, que crea la entidad sin abandonar la captura.
+
+**El modo comercio se comporta distinto en dos puntos, y `[DEBE]` respetarse:**
+
+`[NO DEBE]` haber paso de creación en el modo comercio. `payee` es texto libre sobre la transacción, no una entidad con tabla propia: cualquier texto tecleado es válido y confirmar lo fija tal cual. La lista que se muestra es de autocompletado, no de selección obligatoria.
+
+`[DEBE]` El catálogo de comercios derivarse de las transacciones existentes, no de una tabla:
+
+```sql
+SELECT payee, COUNT(*) AS freq, MAX(occurred_at) AS last_seen
+FROM transactions
+WHERE deleted_at IS NULL AND payee IS NOT NULL AND payee <> ''
+GROUP BY payee
+ORDER BY freq DESC, last_seen DESC;
+```
+
+`[DEBE]` Cargarse una sola vez al entrar en P2 y mantenerse en el estado del componente, como el resto de catálogos (§7.6). `[NO DEBE]` ejecutarse por pulsación.
+
+`[DEBE]` `payee` es **opcional**. Confirmar con el buffer vacío deja el campo nulo y vuelve al modo numérico, sin bloquear el guardado (§7.7).
 
 `[NO DEBE]` emitirse retroalimentación háptica en las pulsaciones ni en el cambio de modo. La única primitiva disponible es `Device::vibrate()`, sin parámetros: 200 ms de vibración en Android y la vibración completa del sistema en iOS. No existen estilos de impacto ni tick de selección, así que la háptica *diferenciada* es literalmente inexpresable, y un zumbido de 200 ms por tecla es peor que nada. La transición de modo se comunica **visualmente**: la rejilla cambia por completo, que ya es la señal más fuerte disponible. La háptica diferenciada queda **fuera de alcance del MVP** hasta que exista un plugin que exponga estilos de impacto.
 
@@ -683,10 +737,12 @@ Este presupuesto se valida en la fase -1 antes de construir nada más.
 | Dígitos y separador decimal | Fija `amountMinor` |
 | `@` + selección | **Reemplaza** `accountId` |
 | `#` + selección | **Reemplaza** `categoryId` |
+| `⌂` + confirmación | **Reemplaza** `payee` (texto libre, opcional) |
 | `$` | Alterna `inputCurrencyCode` |
-| `⇄` | Cambia a flujo de transferencia |
 | `⌫` con campo vacío | Elimina la última *pill* |
 | Toque en una *pill* | Elimina ese parámetro |
+
+La transferencia se inicia desde la barra superior, no desde la botonera (§7.4).
 
 `[DEBE]` `@` es siempre reemplazo, nunca acumulación. Si dos `@` significaran transferencia, cada corrección de cuenta se convertiría en una transferencia accidental.
 
@@ -754,7 +810,7 @@ Al cerrar una lista `[DEBE]` mostrarse: total estimado, total ejecutado, desviac
 | P1 | Configuración inicial | Moneda base, formato numérico, creación de la primera cuenta con saldo inicial (marcada `is_primary` automáticamente, §6.7) |
 | P2 | Captura (principal) | Omnibarra, botoneras, *pills*, feed reciente. `accountId` precargado con la cuenta principal |
 | P3 | Feed / historial | Agrupado por día, filtro por cuenta y categoría, edición y borrado |
-| P4 | Detalle de transacción | Todos los campos, líneas si existen, tasa aplicada, origen |
+| P4 | Detalle de transacción | Todos los campos, líneas si existen, tasa aplicada, origen. Único punto donde se escribe y edita `note` (§6.8) |
 | P5 | Cuentas | Lista con saldos en moneda nativa, cuenta principal fijada primero, total consolidado con tasa visible |
 | P6 | Detalle de cuenta | Movimientos, saldo, botón de reconciliación, marcar como cuenta principal |
 | P7 | Categorías | CRUD, archivado |
@@ -842,6 +898,9 @@ Omnibarra, botoneras nativas, cambio de modo, *pills*, gastos e ingresos, conver
 - **CA-1.5** Editar un gasto de hace tres meses no altera su tasa congelada.
 - **CA-1.6** El presupuesto de latencia de 7.6 se mantiene con la pantalla completa y datos reales, no solo con el prototipo de la fase -1.
 - **CA-1.7** Abrir P2 precarga la cuenta principal en `accountId` sin que el usuario la seleccione; una sugerencia de frecuencia o un `@` manual la sobrescriben con normalidad (§6.7).
+- **CA-1.8** La tecla de comercio abre la QWERTY, permite teclear un `payee` que no existía antes y lo persiste; ese comercio aparece después en el autocompletado y en las sugerencias por frecuencia de §6.6.
+- **CA-1.9** Teclear `farmatodo` cuando ya existe `Farmatodo` persiste `Farmatodo`, y las doce visitas quedan en un solo grupo de sugerencias, no en dos (§6.6).
+- **CA-1.10** Confirmar el modo comercio con el buffer vacío deja `payee` nulo y no impide guardar.
 
 ### Fase 2 — Integridad contable y respaldo
 
