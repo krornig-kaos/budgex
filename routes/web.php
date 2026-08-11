@@ -5,6 +5,6 @@ use App\NativeComponents\Home;
 use App\NativeComponents\Prototype\Viability;
 use Illuminate\Support\Facades\Route;
 
-Route::native('/', Home::class);
+Route::native('/', Viability::class);
 Route::native('/diagnostics', DiagnosticsIndex::class);
 Route::native('/prototype', Viability::class);
